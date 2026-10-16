@@ -1,7 +1,7 @@
 // Mirrors of the Prisma enums so the web app never imports @prisma/client.
 // Labels live next to the values so every surface speaks the same language.
 
-export const DOCUMENT_TYPES = ["PROFORMA", "INVOICE", "QUOTATION", "CREDIT_NOTE"] as const;
+export const DOCUMENT_TYPES = ["PROFORMA", "INVOICE", "QUOTATION", "CREDIT_NOTE", "DEBIT_NOTE"] as const;
 export type DocumentType = (typeof DOCUMENT_TYPES)[number];
 
 export const DOCUMENT_TYPE_LABEL: Record<DocumentType, string> = {
@@ -9,6 +9,7 @@ export const DOCUMENT_TYPE_LABEL: Record<DocumentType, string> = {
   INVOICE: "Invoice",
   QUOTATION: "Quotation",
   CREDIT_NOTE: "Credit Note",
+  DEBIT_NOTE: "Debit Note",
 };
 
 export const DOCUMENT_STATUSES = [
@@ -46,13 +47,20 @@ export const INVOICE_STATUSES: DocumentStatus[] = [
   "CANCELLED",
 ];
 
+/** Credit notes are issued or cancelled; they never take payments themselves. */
+export const CREDIT_NOTE_STATUSES: DocumentStatus[] = ["DRAFT", "SENT", "CANCELLED"];
+
+/** Documents that create a receivable and take payments like an invoice. */
+export const isReceivableType = (type: DocumentType) => type === "INVOICE" || type === "DEBIT_NOTE";
+
 export function statusesFor(type: DocumentType): DocumentStatus[] {
-  return type === "INVOICE" ? INVOICE_STATUSES : PROFORMA_STATUSES;
+  if (type === "CREDIT_NOTE") return CREDIT_NOTE_STATUSES;
+  return isReceivableType(type) ? INVOICE_STATUSES : PROFORMA_STATUSES;
 }
 
 /** Statuses a user may set by hand. Payment-driven and system statuses are excluded. */
 export function manualStatusesFor(type: DocumentType): DocumentStatus[] {
-  return type === "INVOICE"
+  return type === "INVOICE" || type === "DEBIT_NOTE" || type === "CREDIT_NOTE"
     ? ["DRAFT", "SENT", "CANCELLED"]
     : ["DRAFT", "SENT", "NEGOTIATING", "ACCEPTED", "REJECTED", "EXPIRED"];
 }
@@ -117,6 +125,9 @@ export const MOVEMENT_TYPES = [
   "RETURN",
   "DAMAGE",
   "MANUAL_CORRECTION",
+  "PURCHASE_RETURN",
+  "TRANSFER_OUT",
+  "TRANSFER_IN",
 ] as const;
 export type MovementType = (typeof MOVEMENT_TYPES)[number];
 export const MOVEMENT_TYPE_LABEL: Record<MovementType, string> = {
@@ -127,6 +138,9 @@ export const MOVEMENT_TYPE_LABEL: Record<MovementType, string> = {
   RETURN: "Return",
   DAMAGE: "Damage",
   MANUAL_CORRECTION: "Manual correction",
+  PURCHASE_RETURN: "Returned to supplier",
+  TRANSFER_OUT: "Sent to another outlet",
+  TRANSFER_IN: "Received from another outlet",
 };
 /** Movement types a user records by hand (SALE / RETURN come from invoices). */
 export const MANUAL_MOVEMENT_TYPES: MovementType[] = [
@@ -137,13 +151,14 @@ export const MANUAL_MOVEMENT_TYPES: MovementType[] = [
   "MANUAL_CORRECTION",
 ];
 
-export const PAYMENT_METHODS = ["CASH", "UPI", "BANK_TRANSFER", "CHEQUE", "OTHER"] as const;
+export const PAYMENT_METHODS = ["CASH", "UPI", "BANK_TRANSFER", "CHEQUE", "CARD", "OTHER"] as const;
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
 export const PAYMENT_METHOD_LABEL: Record<PaymentMethod, string> = {
   CASH: "Cash",
   UPI: "UPI",
   BANK_TRANSFER: "Bank transfer",
   CHEQUE: "Cheque",
+  CARD: "Card",
   OTHER: "Other",
 };
 
@@ -274,5 +289,22 @@ export const PERMISSIONS = [
   "reports:read",
   "settings:write",
   "users:manage",
+  "accounting:read",
+  "accounting:write",
+  "accounting:post",
+  "accounting:reverse",
+  "accounting:settings",
+  "vendors:read",
+  "vendors:write",
+  "purchases:read",
+  "purchases:write",
+  "purchases:approve",
+  "banking:read",
+  "banking:write",
+  "banking:reconcile",
+  "ocr:upload",
+  "outlets:manage",
+  "transfers:write",
+  "transfers:approve",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
