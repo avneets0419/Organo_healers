@@ -34,7 +34,7 @@ export const moneyInput = decimalString({ min: 0, max: 999_999_999 });
 export const qtyInput = decimalString({ min: 0.001, max: 9_999_999, maxDp: 3 });
 export const taxRateInput = decimalString({ min: 0, max: 100 });
 
-const optionalText = (max: number) =>
+export const optionalText = (max: number) =>
   z
     .string()
     .trim()
@@ -104,6 +104,10 @@ export const customerInput = z.object({
     billingAddress: optionalText(500),
     shippingAddress: optionalText(500),
     city: optionalText(80),
+    stateCode: z.string().regex(/^[0-9]{2}$/, "Two-digit GST state code").nullish(),
+    pan: optionalText(10),
+    creditDays: z.coerce.number().int().min(0).max(365).nullish(),
+    creditLimit: moneyInput.nullish(),
     status: z.enum(CUSTOMER_STATUSES).optional(),
     source: optionalText(80),
     notes: optionalText(4000),
@@ -204,6 +208,8 @@ export const stockMovementInput = z.object({
   quantity: decimalString({ maxDp: 3 }).refine((v) => Number(v) !== 0, "Quantity cannot be zero"),
   unitCost: moneyInput.nullish(),
   reason: optionalText(300),
+  /** Outlet whose stock changes. Defaults to the outlet selected in the app. */
+  outletId: z.string().min(1).nullish(),
 });
 
 // ─── Documents ───────────────────────────────────────────────────────────────
@@ -251,6 +257,8 @@ export const documentInput = z
   .object({
     type: z.enum(DOCUMENT_TYPES),
     customerId: z.string().min(1, "Select or create a customer"),
+    /** Outlet where the sale happens. Defaults to the outlet selected in the app. */
+    outletId: z.string().min(1).nullish(),
     title: optionalText(160),
     issueDate: isoDate.optional(),
     dueDate: isoDate.nullish(),
@@ -377,6 +385,14 @@ export const settingsInput = z
     tagline: optionalText(120),
     logoUrl: optionalText(500_000), // allows data: URLs for uploaded logos
     gstNumber: gstinInput,
+    /** The business's PAN: one legal entity, shared by every outlet. */
+    pan: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .regex(/^[A-Z]{5}[0-9]{4}[A-Z]$/, "PAN looks like ABCDE1234F")
+      .nullish()
+      .or(z.literal("").transform(() => null)),
     addressLine1: optionalText(200),
     addressLine2: optionalText(200),
     city: optionalText(80),
@@ -440,6 +456,8 @@ export const userInput = z.object({
   roleId: z.string().min(1),
   password: z.string().min(10, "At least 10 characters").max(200).optional(),
   active: z.boolean().default(true),
+  /** ALL: every outlet. ASSIGNED: only outlets the user is a member of. */
+  outletAccess: z.enum(["ALL", "ASSIGNED"]).optional(),
 });
 
 export const dateRangeQuery = z.object({
