@@ -40,6 +40,14 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
     }
   }
 
+  // The ledger's database guards (balanced entries, immutable posted entries,
+  // append-only audit) reject a change the service should already have stopped.
+  const guard = ledgerGuardMessage(err);
+  if (guard) {
+    logger.warn({ path: req.path, guard }, "Ledger guard rejected a change");
+    return res.status(409).json({ success: false, code: "LEDGER_GUARD", message: guard });
+  }
+
   if (err instanceof SyntaxError && "body" in err) {
     return res.status(400).json({ success: false, code: "BAD_REQUEST", message: "Malformed JSON body" });
   }
@@ -56,4 +64,13 @@ export function isTransientDbError(err: unknown): boolean {
   if (err instanceof Prisma.PrismaClientKnownRequestError && TRANSIENT_CODES.has(err.code)) return true;
   if (err instanceof Prisma.PrismaClientUnknownRequestError && /connection|closed|timed out/i.test(err.message)) return true;
   return false;
+}
+
+const GUARD_RE =
+  /(Journal entry [^"\n]*?(?:needs at least two lines|is unbalanced[^"\n]*|has no amount|totals[^"\n]*)|Posted journal entry[^"\n]*|Lines (?:of|can't be added to) a posted journal entry[^"\n]*|Audit log entries can't be changed or deleted)/;
+
+export function ledgerGuardMessage(err: unknown): string | null {
+  if (!(err instanceof Error)) return null;
+  const m = err.message.match(GUARD_RE);
+  return m ? m[1]!.trim() : null;
 }

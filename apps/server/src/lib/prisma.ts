@@ -17,6 +17,8 @@ function createClient() {
       logger.debug("database connection closed by Neon (idle suspend); will reconnect");
       return;
     }
+    // Tests deliberately trigger database refusals; keep their output readable.
+    if (process.env.NODE_ENV === "test") return;
     logger.error({ target: e.target }, e.message);
   });
   client.$on("warn", (e) => {
