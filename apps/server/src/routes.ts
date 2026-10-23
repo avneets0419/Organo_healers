@@ -1,4 +1,10 @@
 import type { Router } from "express";
+import { accountingRouter } from "./modules/accounting/accounting.routes";
+import { openingRouter } from "./modules/accounting/opening.routes";
+import { vendorsRouter } from "./modules/vendors/vendors.routes";
+import { purchasesRouter } from "./modules/purchases/purchases.routes";
+import { ocrRouter } from "./modules/ocr/ocr.routes";
+import { bankingRouter } from "./modules/banking/banking.routes";
 import { activitiesRouter } from "./modules/activities/activities.routes";
 import { authRouter } from "./modules/auth/auth.routes";
 import { customersRouter } from "./modules/customers/customers.routes";
@@ -15,6 +21,8 @@ import { searchRouter } from "./modules/search/search.routes";
 import { settingsRouter } from "./modules/settings/settings.routes";
 import { templatesRouter } from "./modules/templates/templates.routes";
 import { usersRouter } from "./modules/users/users.routes";
+import { organizationsRouter, outletsRouter } from "./modules/outlets/outlets.routes";
+import { transfersRouter } from "./modules/transfers/transfers.routes";
 
 export const routes = {
   auth: authRouter,
@@ -35,5 +43,14 @@ export const routes = {
     ["/dashboard", dashboardRouter],
     ["/users", usersRouter],
     ["/reports", reportsRouter],
+    ["/accounting/opening-balances", openingRouter],
+    ["/accounting", accountingRouter],
+    ["/vendors", vendorsRouter],
+    ["/purchases", purchasesRouter],
+    ["/ocr", ocrRouter],
+    ["/banking", bankingRouter],
+    ["/outlets", outletsRouter],
+    ["/organizations", organizationsRouter],
+    ["/stock-transfers", transfersRouter],
   ] as Array<[string, Router]>,
 };
