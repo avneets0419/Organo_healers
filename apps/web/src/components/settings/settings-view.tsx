@@ -1,10 +1,12 @@
 "use client";
 
-import { Bell, Building2, CreditCard, FileText, Mail, MessageSquareText, Shapes, Users } from "lucide-react";
+import { Bell, BookOpenCheck, Building2, CreditCard, FileText, Mail, MessageSquareText, Shapes, Store, Users } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { PageBody, PageHeader } from "@/components/common/page-header";
 import { cn } from "@/lib/utils";
+import { AccountingSection } from "./accounting-section";
+import { OutletsSection } from "./outlets-section";
 import { BusinessSection, DocumentsSection, EmailSection, PaymentSection } from "./sections";
 import { SettingsSection } from "./settings-ui";
 import { TemplatesSection } from "./templates-section";
@@ -12,8 +14,10 @@ import { UsersSection } from "./users-section";
 
 const SECTIONS = [
   { key: "business", label: "Business", icon: Building2 },
+  { key: "outlets", label: "Outlets", icon: Store },
   { key: "documents", label: "Invoices & proformas", icon: FileText },
   { key: "payment", label: "Payment", icon: CreditCard },
+  { key: "accounting", label: "Accounting", icon: BookOpenCheck },
   { key: "templates", label: "Message templates", icon: MessageSquareText },
   { key: "email", label: "Email", icon: Mail },
   { key: "users", label: "Users & roles", icon: Users },
@@ -49,8 +53,10 @@ export function SettingsView() {
         </nav>
         <div className="min-w-0">
           {active === "business" && <BusinessSection />}
+          {active === "outlets" && <OutletsSection />}
           {active === "documents" && <DocumentsSection />}
           {active === "payment" && <PaymentSection />}
+          {active === "accounting" && <AccountingSection />}
           {active === "templates" && <TemplatesSection />}
           {active === "email" && <EmailSection />}
           {active === "users" && <UsersSection />}
