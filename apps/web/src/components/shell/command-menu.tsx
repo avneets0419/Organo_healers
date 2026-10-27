@@ -25,6 +25,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { useDebounce } from "@/hooks/use-debounce";
 import { useHotkeys } from "@/hooks/use-hotkeys";
 import { api } from "@/lib/api";
+import { useMe } from "@/hooks/use-me";
 import { NAV } from "./nav";
 
 interface SearchResults {
@@ -77,11 +78,14 @@ function CommandBody({ onNavigate }: { onNavigate: (href: string) => void }) {
     enabled: dq.length >= 2,
     placeholderData: (prev) => prev,
   });
+  const { data: me } = useMe();
 
   const groups: Group[] = useMemo(() => {
+    const allowed = (p?: string) => !p || (!!me && (me.permissions.includes("*") || me.permissions.includes(p)));
     const nav: Group = {
       value: "Go to",
       items: NAV.flatMap((s) => s.items)
+        .filter((i) => allowed(i.permission))
         .filter((i) => !q || i.label.toLowerCase().includes(q.toLowerCase()))
         .map((i) => ({ value: `nav:${i.href}`, label: i.label, href: i.href, icon: <i.icon /> })),
     };
@@ -122,7 +126,7 @@ function CommandBody({ onNavigate }: { onNavigate: (href: string) => void }) {
       });
     if (nav.items.length) out.push(nav);
     return out;
-  }, [data, dq, q]);
+  }, [data, dq, q, me]);
 
   return (
     <Command items={groups} filter={null} value={q} onValueChange={(v: string) => setQ(v)}>

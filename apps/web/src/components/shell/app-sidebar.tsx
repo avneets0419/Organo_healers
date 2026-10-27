@@ -17,13 +17,18 @@ import {
   SidebarMenuItem,
   SidebarRail,
 } from "@/components/ui/sidebar";
-import { NAV } from "./nav";
+import { useMe } from "@/hooks/use-me";
+import { activeNavHref, NAV } from "./nav";
 import { UserMenu } from "./user-menu";
 import { useSidebarCounts } from "./use-sidebar-counts";
 
 export function AppSidebar() {
   const pathname = usePathname();
   const counts = useSidebarCounts();
+  const { data: me } = useMe();
+  const allowed = (permission?: string) => !permission || (!!me && (me.permissions.includes("*") || me.permissions.includes(permission)));
+  const activeHref = activeNavHref(pathname);
+  const sections = NAV.map((s) => ({ ...s, items: s.items.filter((i) => allowed(i.permission)) })).filter((s) => s.items.length > 0);
 
   return (
     <Sidebar collapsible="icon" variant="sidebar">
@@ -47,13 +52,13 @@ export function AppSidebar() {
         </Link>
       </SidebarHeader>
       <SidebarContent>
-        {NAV.map((section, i) => (
+        {sections.map((section, i) => (
           <SidebarGroup key={section.label ?? i} className="py-1">
             {section.label && <SidebarGroupLabel>{section.label}</SidebarGroupLabel>}
             <SidebarGroupContent>
               <SidebarMenu>
                 {section.items.map((item) => {
-                  const active = pathname === item.href || pathname.startsWith(item.href + "/");
+                  const active = item.href === activeHref;
                   const badge = item.href === "/followups" ? counts.followupsDue : undefined;
                   return (
                     <SidebarMenuItem key={item.href}>
