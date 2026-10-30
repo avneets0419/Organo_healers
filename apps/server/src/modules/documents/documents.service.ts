@@ -6,6 +6,7 @@ import {
   DOCUMENT_TYPE_LABEL,
   formatINR,
   formatPhone,
+  isReceivableType,
   manualStatusesFor,
   normalizeLayout,
   statusesFor,
@@ -18,7 +19,9 @@ import { logActivity } from "../../lib/activity";
 import { ApiError } from "../../lib/http";
 import { Prisma, prisma, type Tx } from "../../lib/prisma";
 import { syncCustomerStatus } from "../customers/customer-status";
+import { syncDocumentPosting } from "../accounting/posting";
 import { syncDocumentStock } from "../inventory/stock.service";
+import { assertActive, defaultOutlet } from "../../lib/outlets";
 import { businessSnapshot, getSettings, settingsLayout } from "../settings/settings.service";
 import { newPublicToken, reserveDocumentNumber } from "./numbering";
 
@@ -27,9 +30,16 @@ type DocumentData = z.output<typeof documentInput>;
 export const documentInclude = {
   groups: { orderBy: { position: "asc" }, include: { items: { orderBy: { position: "asc" } } } },
   customer: { select: { id: true, name: true, phone: true, email: true, status: true } },
+  outlet: { select: { id: true, name: true, code: true, isActive: true } },
   sourceDocument: { select: { id: true, number: true, type: true, status: true } },
   derivedDocuments: { select: { id: true, number: true, type: true, status: true, grandTotal: true } },
-  payments: { where: { voidedAt: null }, orderBy: { paidAt: "desc" } },
+  allocations: {
+    where: { payment: { voidedAt: null } },
+    orderBy: { createdAt: "desc" },
+    include: {
+      payment: { select: { id: true, number: true, amount: true, method: true, reference: true, notes: true, paidAt: true, account: { select: { name: true } } } },
+    },
+  },
   createdBy: { select: { id: true, name: true } },
 } satisfies P.DocumentInclude;
 
@@ -126,7 +136,7 @@ function totalsData(calc: ReturnType<typeof calculateDocument>) {
 }
 
 function activityTypeFor(type: DocumentType, action: "CREATED" | "EDITED" | "SENT" | "STATUS_CHANGED" | "VIEWED") {
-  const prefix = type === "INVOICE" ? "INVOICE" : "PROFORMA";
+  const prefix = type === "INVOICE" || type === "DEBIT_NOTE" || type === "CREDIT_NOTE" ? "INVOICE" : "PROFORMA";
   return `${prefix}_${action}` as P.ActivityCreateInput["type"];
 }
 
@@ -135,13 +145,25 @@ export interface CreateOptions {
   sourceDocumentId?: string;
   /** Seed/import only: keep historical status without side effects. */
   importedFrom?: string;
+  /**
+   * Outlet already resolved and access-checked by the route. Otherwise the outlet
+   * of the source document (conversions, notes), or the first outlet (imports).
+   */
+  outletId?: string;
 }
 
 export async function createDocument(data: DocumentData, opts: CreateOptions = {}) {
   return prisma.$transaction(
     async (tx) => {
-      const [customer, settings] = await Promise.all([tx.customer.findUnique({ where: { id: data.customerId } }), getSettings(tx)]);
+      const [customer, settings, source] = await Promise.all([
+        tx.customer.findUnique({ where: { id: data.customerId } }),
+        getSettings(tx),
+        opts.sourceDocumentId ? tx.document.findUnique({ where: { id: opts.sourceDocumentId }, select: { outletId: true } }) : null,
+      ]);
       if (!customer) throw ApiError.notFound("Customer");
+      const outletId = opts.outletId ?? source?.outletId ?? (await defaultOutlet(tx)).id;
+      const outlet = await tx.outlet.findUniqueOrThrow({ where: { id: outletId } });
+      if (!opts.importedFrom) assertActive(outlet);
       const issueDate = data.issueDate ?? new Date();
       const status: DocumentStatus = data.status ?? "DRAFT";
 
@@ -152,7 +174,7 @@ export async function createDocument(data: DocumentData, opts: CreateOptions = {
         roundToRupee: settings.roundToRupee,
       });
 
-      const number = await reserveDocumentNumber(tx, data.type, issueDate, settings);
+      const number = await reserveDocumentNumber(tx, data.type, issueDate, settings, outlet);
       const layout = data.layout ?? settingsLayout(settings);
 
       const doc = await tx.document.create({
@@ -163,8 +185,9 @@ export async function createDocument(data: DocumentData, opts: CreateOptions = {
           publicToken: newPublicToken(),
           title: data.title,
           customerId: customer.id,
+          outletId: outlet.id,
           customerSnapshot: customerSnapshotFrom(customer, data.customerOverrides) as unknown as P.InputJsonValue,
-          businessSnapshot: businessSnapshot(settings) as unknown as P.InputJsonValue,
+          businessSnapshot: businessSnapshot(settings, outlet) as unknown as P.InputJsonValue,
           issueDate,
           dueDate:
             data.dueDate === undefined ? (data.type === "INVOICE" ? addDays(issueDate, settings.invoiceDueDays) : null) : data.dueDate,
@@ -203,7 +226,8 @@ export async function createDocument(data: DocumentData, opts: CreateOptions = {
         touchCustomer: false,
       });
 
-      if (data.type === "INVOICE") await syncDocumentStock(tx, doc.id, opts.userId);
+      await syncDocumentStock(tx, doc.id, opts.userId);
+      await refreshPaymentStatus(tx, doc.id, opts.userId);
       await syncCustomerStatus(tx, customer.id, { force: true });
       return tx.document.findUniqueOrThrow({ where: { id: doc.id }, include: documentInclude });
     },
@@ -220,9 +244,12 @@ export async function updateDocument(id: string, data: DocumentData, userId?: st
         tx.document.findUnique({ where: { id } }),
         tx.customer.findUnique({ where: { id: data.customerId } }),
         getSettings(tx),
-        tx.payment.aggregate({ where: { documentId: id, voidedAt: null }, _sum: { amount: true } }),
+        paidOn(tx, id),
       ]);
       if (!existing) throw ApiError.notFound("Document");
+      // A sale stays with the outlet it happened at; its number may come from that outlet's series.
+      if (data.outletId && data.outletId !== existing.outletId) throw ApiError.badRequest("A document can't move to another outlet. Cancel it and create it at the right outlet.");
+      assertActive(await tx.outlet.findUniqueOrThrow({ where: { id: existing.outletId } }));
       if (LOCKED.includes(existing.status)) {
         throw ApiError.conflict(`This ${DOCUMENT_TYPE_LABEL[existing.type].toLowerCase()} is ${DOCUMENT_STATUS_LABEL[existing.status].toLowerCase()} and can no longer be edited. Duplicate it instead.`);
       }
@@ -233,7 +260,7 @@ export async function updateDocument(id: string, data: DocumentData, userId?: st
         discountValue: data.discountValue,
         pricesIncludeTax: settings.pricesIncludeTax,
         roundToRupee: settings.roundToRupee,
-        amountPaid: paid._sum.amount?.toString() ?? "0",
+        amountPaid: paid.toString(),
       });
 
       await tx.documentGroup.deleteMany({ where: { documentId: id } }); // cascades items
@@ -257,7 +284,8 @@ export async function updateDocument(id: string, data: DocumentData, userId?: st
         },
       });
       await writeGroups(tx, id, data, calc);
-      if (existing.type === "INVOICE") await refreshPaymentStatus(tx, id);
+      await syncDocumentStock(tx, id, userId);
+      await refreshPaymentStatus(tx, id, userId);
 
       const before = existing.grandTotal.toString();
       await logActivity(tx, {
@@ -274,7 +302,6 @@ export async function updateDocument(id: string, data: DocumentData, userId?: st
         userId,
         touchCustomer: false,
       });
-      if (existing.type === "INVOICE") await syncDocumentStock(tx, id, userId);
       await syncCustomerStatus(tx, customer.id);
       if (customer.id !== existing.customerId) await syncCustomerStatus(tx, existing.customerId);
       return tx.document.findUniqueOrThrow({ where: { id }, include: documentInclude });
@@ -283,22 +310,43 @@ export async function updateDocument(id: string, data: DocumentData, userId?: st
   );
 }
 
-/** Recalculate paid / balance and the payment-driven invoice status. */
-export async function refreshPaymentStatus(tx: Tx, documentId: string) {
+/** Money allocated to a document from payments that haven't been voided. */
+export async function paidOn(tx: Tx, documentId: string) {
+  const sum = await tx.paymentAllocation.aggregate({ where: { documentId, payment: { voidedAt: null } }, _sum: { amount: true } });
+  return sum._sum.amount ?? new D(0);
+}
+
+/**
+ * Recalculate paid / credited / balance, the payment-driven status, and the
+ * document's journal entry. Called after every change to a sales document or its
+ * payments; for a credit note it also refreshes the invoice it credits.
+ */
+export async function refreshPaymentStatus(tx: Tx, documentId: string, userId?: string | null) {
   const doc = await tx.document.findUniqueOrThrow({ where: { id: documentId } });
-  const sum = await tx.payment.aggregate({ where: { documentId, voidedAt: null }, _sum: { amount: true } });
-  const paid = sum._sum.amount ?? new D(0);
-  const balance = D.max(doc.grandTotal.minus(paid), 0);
+  if (doc.type === "CREDIT_NOTE") {
+    await syncDocumentPosting(tx, documentId, userId);
+    if (doc.sourceDocumentId) await refreshPaymentStatus(tx, doc.sourceDocumentId, userId);
+    return tx.document.findUniqueOrThrow({ where: { id: documentId } });
+  }
+  if (!isReceivableType(doc.type)) return doc;
+
+  const [paid, credited] = await Promise.all([
+    paidOn(tx, documentId),
+    tx.document.aggregate({ where: { sourceDocumentId: documentId, type: "CREDIT_NOTE", status: { notIn: ["DRAFT", "CANCELLED"] } }, _sum: { grandTotal: true } }),
+  ]);
+  const creditedTotal = credited._sum.grandTotal ?? new D(0);
+  const settled = paid.plus(creditedTotal);
+  const balance = D.max(doc.grandTotal.minus(settled), 0);
   let status = doc.status;
   let paidAt = doc.paidAt;
   // Payment drives invoice status. A draft can be paid on the spot (walk-in sale);
   // with no payments left it returns to Draft unless it was already sent.
-  const skip = doc.type !== "INVOICE" || doc.status === "CANCELLED" || (doc.status === "DRAFT" && paid.lte(0));
+  const skip = doc.status === "CANCELLED" || (doc.status === "DRAFT" && settled.lte(0));
   if (!skip) {
-    if (paid.gt(0) && balance.lte(0)) {
+    if (settled.gt(0) && balance.lte(0)) {
       status = "PAID";
       paidAt ??= new Date();
-    } else if (paid.gt(0)) {
+    } else if (settled.gt(0)) {
       status = "PARTIALLY_PAID";
       paidAt = null;
     } else if (!doc.sentAt) {
@@ -309,7 +357,9 @@ export async function refreshPaymentStatus(tx: Tx, documentId: string) {
       paidAt = null;
     }
   }
-  return tx.document.update({ where: { id: documentId }, data: { amountPaid: paid, balanceDue: balance, status, paidAt } });
+  const updated = await tx.document.update({ where: { id: documentId }, data: { amountPaid: paid, creditedTotal, balanceDue: balance, status, paidAt } });
+  await syncDocumentPosting(tx, documentId, userId);
+  return updated;
 }
 
 export async function setDocumentStatus(id: string, status: DocumentStatus, userId?: string | null, note?: string | null) {
@@ -340,7 +390,7 @@ export async function setDocumentStatus(id: string, status: DocumentStatus, user
         cancelledAt: status === "CANCELLED" ? now : null,
       },
     });
-    if (doc.type === "INVOICE" && status === "SENT") await refreshPaymentStatus(tx, id);
+    await refreshPaymentStatus(tx, id, userId);
 
     await logActivity(tx, {
       type: doc.type === "INVOICE" && status === "CANCELLED" ? "INVOICE_CANCELLED" : activityTypeFor(doc.type, "STATUS_CHANGED"),
@@ -436,7 +486,7 @@ export async function convertProforma(id: string, userId?: string | null) {
   return prisma.document.findUniqueOrThrow({ where: { id: invoice.id }, include: documentInclude });
 }
 
-export async function duplicateDocument(id: string, type: DocumentType | undefined, userId?: string | null) {
+export async function duplicateDocument(id: string, type: DocumentType | undefined, userId?: string | null, outletId?: string) {
   const doc = await prisma.document.findUnique({ where: { id }, include: documentInclude });
   if (!doc) throw ApiError.notFound("Document");
   const input = toInput(doc, type ?? doc.type);
@@ -444,7 +494,7 @@ export async function duplicateDocument(id: string, type: DocumentType | undefin
   input.status = "DRAFT";
   input.dueDate = undefined;
   input.validUntil = undefined;
-  return createDocument(input, { userId });
+  return createDocument(input, { userId, outletId: outletId ?? doc.outletId });
 }
 
 export async function getDocument(id: string) {
@@ -523,4 +573,108 @@ export function toRenderable(doc: FullDocument): RenderableDocument {
     layout: normalizeLayout(doc.layout),
     sourceNumber: doc.sourceDocument?.number ?? null,
   };
+}
+
+// ─── Finalise, credit notes, sales debit notes ───────────────────────────────
+
+/** Puts an invoice (or sales debit note) into the books without sending it. */
+export async function finalizeDocument(id: string, userId?: string | null) {
+  return prisma.$transaction(async (tx) => {
+    const doc = await tx.document.findUnique({ where: { id } });
+    if (!doc) throw ApiError.notFound("Document");
+    if (!isReceivableType(doc.type)) throw ApiError.badRequest("Only invoices and debit notes are finalised");
+    if (doc.status === "CANCELLED") throw ApiError.conflict("This document is cancelled");
+    if (!doc.finalizedAt) await tx.document.update({ where: { id }, data: { finalizedAt: new Date() } });
+    await refreshPaymentStatus(tx, id, userId);
+    await logActivity(tx, {
+      type: "INVOICE_STATUS_CHANGED",
+      description: `${doc.number} finalised and posted to the books`,
+      customerId: doc.customerId,
+      documentId: id,
+      entityType: "document",
+      entityId: id,
+      userId,
+      touchCustomer: false,
+    });
+    return tx.document.findUniqueOrThrow({ where: { id }, include: documentInclude });
+  });
+}
+
+/**
+ * Credit note against an invoice for returned or reduced items. Quantities can't
+ * exceed what's left after earlier credit notes. Issued straight away: stock comes
+ * back and the books reverse the sale, tax and receivable for those lines.
+ */
+export async function createCreditNote(
+  invoiceId: string,
+  input: { date: Date; reason: string; lines: Array<{ itemId: string; quantity: string }> },
+  userId?: string | null,
+) {
+  const inv = await prisma.document.findUnique({ where: { id: invoiceId }, include: documentInclude });
+  if (!inv) throw ApiError.notFound("Invoice");
+  if (inv.type !== "INVOICE") throw ApiError.badRequest("Credit notes are issued against invoices");
+  if (inv.status === "CANCELLED" || inv.status === "DRAFT") throw ApiError.conflict("Issue or finalise the invoice first");
+  const earlier = await prisma.documentItem.findMany({
+    where: { document: { sourceDocumentId: invoiceId, type: "CREDIT_NOTE", status: { not: "CANCELLED" } } },
+    select: { productId: true, name: true, quantity: true },
+  });
+  const key = (i: { productId: string | null; name: string }) => i.productId ?? i.name;
+  const credited = new Map<string, InstanceType<typeof D>>();
+  for (const e of earlier) credited.set(key(e), (credited.get(key(e)) ?? new D(0)).plus(e.quantity));
+
+  const base = toInput(inv, "CREDIT_NOTE");
+  const allItems = inv.groups.flatMap((g) => g.items);
+  let invTaxable = new D(0);
+  let cnTaxable = new D(0);
+  const groups = inv.groups
+    .map((g, gi) => ({
+      ...base.groups[gi]!,
+      items: g.items
+        .map((it, ii) => {
+          invTaxable = invTaxable.plus(it.taxableAmount);
+          const line = input.lines.find((l) => l.itemId === it.id);
+          if (!line || new D(line.quantity).lte(0)) return null;
+          const left = it.quantity.minus(credited.get(key(it)) ?? 0);
+          if (new D(line.quantity).gt(left)) throw ApiError.badRequest(`${it.name}: only ${left.toString()} left to credit`);
+          credited.set(key(it), (credited.get(key(it)) ?? new D(0)).plus(line.quantity));
+          cnTaxable = cnTaxable.plus(it.taxableAmount.div(it.quantity).times(line.quantity));
+          return { ...base.groups[gi]!.items[ii]!, quantity: line.quantity };
+        })
+        .filter((x): x is NonNullable<typeof x> => !!x),
+    }))
+    .filter((g) => g.items.length);
+  if (!groups.length || !allItems.length) throw ApiError.badRequest("Enter a quantity to credit on at least one line");
+  // A fixed-amount discount on the invoice is credited in proportion.
+  const discountValue =
+    inv.discountType === "AMOUNT" && inv.discountValue && invTaxable.gt(0) ? inv.discountValue.times(cnTaxable).div(invTaxable).toDecimalPlaces(2).toString() : base.discountValue;
+  return createDocument(
+    { ...base, groups, discountValue, issueDate: input.date, status: "SENT", dueDate: null, notes: input.reason, title: `Credit note for ${inv.number}` },
+    { userId, sourceDocumentId: inv.id },
+  );
+}
+
+/** Extra charge to a customer after an invoice (freight, additional work): a receivable like an invoice. */
+export async function createSalesDebitNote(
+  invoiceId: string,
+  input: { date: Date; description: string; amount: string; taxRate: string; reason?: string | null },
+  userId?: string | null,
+) {
+  const inv = await prisma.document.findUnique({ where: { id: invoiceId }, include: documentInclude });
+  if (!inv) throw ApiError.notFound("Invoice");
+  if (inv.type !== "INVOICE") throw ApiError.badRequest("Debit notes are raised against invoices");
+  const base = toInput(inv, "DEBIT_NOTE");
+  return createDocument(
+    {
+      ...base,
+      groups: [{ name: "Additional charges", notes: null, items: [{ productId: null, name: input.description, sku: null, description: null, unit: null, kind: "SERVICE", attributes: {}, quantity: "1", mrp: null, rate: input.amount, discountType: null, discountValue: null, taxRate: input.taxRate }] }],
+      discountType: null,
+      discountValue: null,
+      issueDate: input.date,
+      status: "SENT",
+      dueDate: undefined,
+      notes: input.reason ?? null,
+      title: `Debit note for ${inv.number}`,
+    },
+    { userId, sourceDocumentId: inv.id },
+  );
 }
