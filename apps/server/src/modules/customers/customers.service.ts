@@ -1,5 +1,5 @@
 import type { Prisma as P } from "@prisma/client";
-import { customerInput, customerUpdateInput, phoneSearchDigits } from "@organo/shared";
+import { customerInput, customerUpdateInput, phoneSearchDigits, stateCodeFromGstin } from "@organo/shared";
 import type { z } from "zod";
 import { logActivity } from "../../lib/activity";
 import { ApiError } from "../../lib/http";
@@ -37,7 +37,7 @@ async function assertUnique(data: { phone?: string | null; email?: string | null
 export async function createCustomer(data: CustomerData, userId?: string) {
   await assertUnique(data);
   return prisma.$transaction(async (tx) => {
-    const c = await tx.customer.create({ data: { ...data, tags: data.tags ?? [] } });
+    const c = await tx.customer.create({ data: { ...data, stateCode: data.stateCode ?? stateCodeFromGstin(data.gstin), tags: data.tags ?? [] } });
     await logActivity(tx, {
       type: "CUSTOMER_CREATED",
       description: `Customer ${c.name} created`,
@@ -56,7 +56,10 @@ export async function updateCustomer(id: string, data: CustomerUpdate, userId?: 
   if (!before) throw ApiError.notFound("Customer");
   await assertUnique({ phone: data.phone ?? undefined, email: data.email ?? undefined }, id);
   return prisma.$transaction(async (tx) => {
-    const c = await tx.customer.update({ where: { id }, data });
+    const c = await tx.customer.update({
+      where: { id },
+      data: { ...data, ...(data.gstin && data.stateCode === undefined ? { stateCode: stateCodeFromGstin(data.gstin) } : {}) },
+    });
     const changed = Object.keys(data).filter(
       (k) => JSON.stringify((before as Record<string, unknown>)[k]) !== JSON.stringify((c as Record<string, unknown>)[k]),
     );

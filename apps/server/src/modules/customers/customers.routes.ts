@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { issuedDocuments } from "../accounting/posting";
 import { Prisma, type Prisma as P } from "@prisma/client";
 import { CUSTOMER_STATUSES, customerInput, customerUpdateInput, paginationQuery } from "@organo/shared";
 import { z } from "zod";
@@ -6,6 +7,8 @@ import { ApiError, created, handler, ok, pageMeta, param, parse } from "../../li
 import { prisma } from "../../lib/prisma";
 import { serialize } from "../../lib/serialize";
 import { requirePermission } from "../../middleware/auth";
+import { lastLedgerDate, partyBalances, partyOpening } from "../accounting/parties";
+import { requestScope } from "../../lib/outlets";
 import { createCustomer, customerSearchWhere, updateCustomer } from "./customers.service";
 
 const prismaDecimal = Prisma.Decimal;
@@ -109,6 +112,46 @@ customersRouter.get(
   }),
 );
 
+/** The customer's account with the business: sales, receipts, outstanding, overdue, ageing of payments. */
+customersRouter.get(
+  "/:id/accounting",
+  handler(async (req, res) => {
+    const id = param(req, "id");
+    const c = await prisma.customer.findUnique({ where: { id }, select: { id: true, name: true, creditDays: true, creditLimit: true } });
+    if (!c) throw ApiError.notFound("Customer");
+    const today = new Date();
+    // One shared customer; the figures cover the outlets in view (all of them for the business view).
+    const scope = requestScope(req);
+    const os = scope ? { outletId: { in: scope } } : {};
+    const [balances, opening, sales, credits, received, overdue, paidDocs, last, unallocated] = await Promise.all([
+      partyBalances("customer", [id], scope),
+      partyOpening("customer", id, scope),
+      prisma.document.aggregate({ where: { customerId: id, ...os, type: { in: ["INVOICE", "DEBIT_NOTE"] }, ...issuedDocuments() }, _sum: { grandTotal: true }, _count: true }),
+      prisma.document.aggregate({ where: { customerId: id, ...os, type: "CREDIT_NOTE", status: { notIn: ["DRAFT", "CANCELLED"] } }, _sum: { grandTotal: true } }),
+      prisma.payment.aggregate({ where: { customerId: id, ...os, direction: "RECEIVED", voidedAt: null }, _sum: { amount: true } }),
+      prisma.document.aggregate({ where: { customerId: id, ...os, type: { in: ["INVOICE", "DEBIT_NOTE"] }, ...issuedDocuments(["PAID"]), dueDate: { lt: today } }, _sum: { balanceDue: true } }),
+      prisma.document.findMany({ where: { customerId: id, ...os, type: "INVOICE", status: "PAID", paidAt: { not: null } }, select: { issueDate: true, paidAt: true } }),
+      lastLedgerDate("customer", id),
+      prisma.payment.findMany({ where: { customerId: id, ...os, direction: "RECEIVED", voidedAt: null }, select: { amount: true, allocations: { select: { amount: true } } } }),
+    ]);
+    const avgDays = paidDocs.length ? Math.round(paidDocs.reduce((s, d) => s + (d.paidAt!.getTime() - d.issueDate.getTime()) / 86_400_000, 0) / paidDocs.length) : null;
+    const advance = unallocated.reduce((s, p) => s.plus(p.amount).minus(p.allocations.reduce((a, x) => a.plus(x.amount), new prismaDecimal(0))), new prismaDecimal(0));
+    ok(res, {
+      opening: opening.toFixed(2),
+      totalSales: (sales._sum.grandTotal ?? new prismaDecimal(0)).minus(credits._sum.grandTotal ?? 0).toString(),
+      invoiceCount: sales._count,
+      totalReceived: received._sum.amount?.toString() ?? "0",
+      receivable: (balances.get(id) ?? opening).toFixed(2),
+      overdue: overdue._sum.balanceDue?.toString() ?? "0",
+      advance: advance.toString(),
+      creditLimit: c.creditLimit?.toString() ?? null,
+      creditDays: c.creditDays,
+      averagePaymentDays: avgDays,
+      lastTransaction: last,
+    });
+  }),
+);
+
 customersRouter.get(
   "/:id",
   handler(async (req, res) => {
@@ -118,17 +161,21 @@ customersRouter.get(
       include: { contacts: true },
     });
     if (!c) throw ApiError.notFound("Customer");
+    // Shared profile, outlet-attributed history: each document says where it happened.
+    const scope = requestScope(req);
+    const os = scope ? { outletId: { in: scope } } : {};
     const [docs, payments, openFollowUps] = await Promise.all([
       prisma.document.findMany({
-        where: { customerId: id },
+        where: { customerId: id, ...os },
         orderBy: { issueDate: "desc" },
         select: {
           id: true, type: true, number: true, status: true, grandTotal: true, amountPaid: true, balanceDue: true,
           issueDate: true, dueDate: true, validUntil: true, sentAt: true, viewedAt: true, sourceDocumentId: true,
           derivedDocuments: { select: { id: true, number: true } },
+          outlet: { select: { id: true, name: true, code: true } },
         },
       }),
-      prisma.payment.findMany({ where: { customerId: id, voidedAt: null }, orderBy: { paidAt: "desc" }, include: { document: { select: { number: true } } } }),
+      prisma.payment.findMany({ where: { customerId: id, ...os, voidedAt: null }, orderBy: { paidAt: "desc" }, include: { document: { select: { number: true } } } }),
       prisma.followUp.count({ where: { customerId: id, status: { in: ["PENDING", "SCHEDULED"] } } }),
     ]);
     const live = docs.filter((d) => d.status !== "CANCELLED");
