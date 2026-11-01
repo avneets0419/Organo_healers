@@ -58,7 +58,7 @@ export async function composeForDocument(id: string, userName?: string) {
 async function markSent(tx: Tx, doc: { id: string; type: DocumentType; status: string; sentAt: Date | null; customerId: string }) {
   if (doc.status === "DRAFT") {
     await tx.document.update({ where: { id: doc.id }, data: { status: "SENT", sentAt: doc.sentAt ?? new Date() } });
-    if (doc.type === "INVOICE") await refreshPaymentStatus(tx, doc.id);
+    await refreshPaymentStatus(tx, doc.id);
   } else if (!doc.sentAt) {
     await tx.document.update({ where: { id: doc.id }, data: { sentAt: new Date() } });
   }

@@ -5,12 +5,16 @@ import { documentPdf, pdfFilename } from "../../integrations/pdf/pdf.service";
 import { ApiError, handler, ok, param, parse } from "../../lib/http";
 import { logger } from "../../lib/logger";
 import { requirePermission } from "../../middleware/auth";
+import { outletParamGuard } from "../../lib/outlets";
+import { prisma } from "../../lib/prisma";
 import { sendLimiter } from "../../middleware/rateLimit";
 import { getDocument, toRenderable } from "../documents/documents.service";
 import { composeForDocument, confirmWhatsAppSent, logWhatsAppOpened, sendDocumentEmail } from "./messaging.service";
 
 /** Mounted at /api/documents alongside the documents router. */
 export const messagingRouter = Router();
+
+messagingRouter.param("id", outletParamGuard(async (id) => (await prisma.document.findUnique({ where: { id }, select: { outletId: true } }))?.outletId, "Document"));
 
 messagingRouter.get(
   "/:id/compose",
