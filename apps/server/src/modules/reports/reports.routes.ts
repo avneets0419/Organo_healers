@@ -5,6 +5,8 @@ import { z } from "zod";
 import { ApiError, handler, ok, param, parse } from "../../lib/http";
 import { Prisma, prisma } from "../../lib/prisma";
 import { requirePermission } from "../../middleware/auth";
+import { requestScope, scopeSql, type OutletScope } from "../../lib/outlets";
+import { consolidatedReport, outletComparison } from "../outlets/outlet-reports";
 
 export const reportsRouter = Router();
 reportsRouter.use(requirePermission("reports:read"));
@@ -20,7 +22,8 @@ const filters = z.object({
   categoryId: z.string().optional(),
   status: z.string().optional(),
 });
-type Filters = z.infer<typeof filters>;
+type Filters = z.infer<typeof filters> & { scope: OutletScope };
+const inScope = (f: Filters) => (f.scope ? { outletId: { in: f.scope } } : {});
 
 function range(f: Filters) {
   // `to` is a calendar day: include the whole day.
@@ -32,6 +35,7 @@ async function documentsReport(type: "INVOICE" | "PROFORMA", f: Filters, issuedO
   const status = f.status && (DOCUMENT_STATUSES as readonly string[]).includes(f.status) ? (f.status as P.DocumentWhereInput["status"]) : undefined;
   const where: P.DocumentWhereInput = {
     type,
+    ...inScope(f),
     ...(issuedOnly ? { status: { notIn: ["DRAFT", "CANCELLED"] } } : {}),
     ...(status ? { status } : {}),
     ...(f.customerId ? { customerId: f.customerId } : {}),
@@ -104,7 +108,7 @@ const REPORTS: Record<string, (f: Filters) => Promise<unknown>> = {
         SUM(d."amountPaid") FILTER (WHERE d.type = 'INVOICE') AS paid,
         SUM(d."balanceDue") FILTER (WHERE d.type = 'INVOICE' AND d.status NOT IN ('DRAFT','CANCELLED')) AS outstanding
       FROM "Customer" c
-      LEFT JOIN "Document" d ON d."customerId" = c.id
+      LEFT JOIN "Document" d ON d."customerId" = c.id AND ${scopeSql(f.scope, "d")}
         ${docRange?.gte ? Prisma.sql`AND d."issueDate" >= ${docRange.gte}` : Prisma.empty}
         ${docRange?.lte ? Prisma.sql`AND d."issueDate" <= ${docRange.lte}` : Prisma.empty}
       WHERE c."archivedAt" IS NULL ${f.customerId ? Prisma.sql`AND c.id = ${f.customerId}` : Prisma.empty}
@@ -153,7 +157,7 @@ const REPORTS: Record<string, (f: Filters) => Promise<unknown>> = {
       JOIN "Document" d ON d.id = i."documentId"
       LEFT JOIN "Product" p ON p.id = i."productId"
       LEFT JOIN "Category" cat ON cat.id = p."categoryId"
-      WHERE ${basis}
+      WHERE ${basis} AND ${scopeSql(f.scope, "d")}
         ${r?.gte ? Prisma.sql`AND d."issueDate" >= ${r.gte}` : Prisma.empty}
         ${r?.lte ? Prisma.sql`AND d."issueDate" <= ${r.lte}` : Prisma.empty}
         ${f.customerId ? Prisma.sql`AND d."customerId" = ${f.customerId}` : Prisma.empty}
@@ -189,7 +193,7 @@ const REPORTS: Record<string, (f: Filters) => Promise<unknown>> = {
 
   outstanding: async (f) => {
     const rows = await prisma.document.findMany({
-      where: { type: "INVOICE", status: { notIn: ["DRAFT", "CANCELLED", "PAID"] }, balanceDue: { gt: 0 }, ...(f.customerId ? { customerId: f.customerId } : {}) },
+      where: { type: "INVOICE", ...inScope(f), status: { notIn: ["DRAFT", "CANCELLED", "PAID"] }, balanceDue: { gt: 0 }, ...(f.customerId ? { customerId: f.customerId } : {}) },
       orderBy: { dueDate: "asc" },
       take: MAX_ROWS,
       select: { id: true, number: true, status: true, issueDate: true, dueDate: true, grandTotal: true, balanceDue: true, customer: { select: { name: true, phone: true } } },
@@ -226,10 +230,15 @@ const REPORTS: Record<string, (f: Filters) => Promise<unknown>> = {
 
   payments: async (f) => {
     const rows = await prisma.payment.findMany({
-      where: { voidedAt: null, ...(range(f) ? { paidAt: range(f) } : {}), ...(f.customerId ? { customerId: f.customerId } : {}) },
+      where: { voidedAt: null, ...inScope(f), direction: "RECEIVED", customerId: f.customerId ?? { not: null }, ...(range(f) ? { paidAt: range(f) } : {}) },
       orderBy: { paidAt: "desc" },
       take: MAX_ROWS,
-      include: { document: { select: { id: true, number: true } }, customer: { select: { name: true } }, recordedBy: { select: { name: true } } },
+      include: {
+        document: { select: { id: true, number: true } },
+        allocations: { select: { document: { select: { id: true, number: true } } } },
+        customer: { select: { name: true } },
+        recordedBy: { select: { name: true } },
+      },
     });
     const byMethod = new Map<string, P.Decimal>();
     for (const p of rows) byMethod.set(p.method, (byMethod.get(p.method) ?? new D(0)).plus(p.amount));
@@ -242,16 +251,21 @@ const REPORTS: Record<string, (f: Filters) => Promise<unknown>> = {
         { key: "reference", label: "Reference" },
         { key: "amount", label: "Amount", type: "money" },
       ],
-      rows: rows.map((p) => ({
+      rows: rows.map((p) => {
+        // Older payments name one invoice; newer ones may settle several or be an advance.
+        const docs = p.allocations.map((a) => a.document).filter((d): d is { id: string; number: string } => !!d);
+        const first = p.document ?? docs[0] ?? null;
+        return {
         id: p.id,
-        href: `/invoices/${p.document.id}`,
+        href: first ? `/invoices/${first.id}` : null,
         paidAt: p.paidAt.toISOString(),
-        number: p.document.number,
-        customer: p.customer.name,
+        number: docs.length > 1 ? docs.map((d) => d.number).join(", ") : (first?.number ?? (p.number ? `${p.number} (advance)` : "Advance")),
+        customer: p.customer?.name ?? "",
         method: p.method,
         reference: p.reference,
         amount: s(p.amount),
-      })),
+        };
+      }),
       summary: [
         { label: "Collected", value: rows.reduce((a, p) => a.plus(p.amount), new D(0)).toString(), type: "money" },
         ...[...byMethod.entries()].map(([m, v]) => ({ label: m, value: v.toString(), type: "money", method: true })),
@@ -299,11 +313,30 @@ const REPORTS: Record<string, (f: Filters) => Promise<unknown>> = {
   },
 };
 
+/** Outlet by outlet, side by side (only outlets the person can see). */
+reportsRouter.get(
+  "/outlets",
+  handler(async (req, res) => {
+    const q = parse(z.object({ from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() }), req.query);
+    ok(res, await outletComparison(requestScope(req), q.from, q.to));
+  }),
+);
+
+/** The whole business: every outlet plus organisation-level entries, reconciled to the outlet sum. */
+reportsRouter.get(
+  "/consolidated",
+  handler(async (req, res) => {
+    if (!req.user?.allOutlets) throw ApiError.forbidden("Consolidated reports are for people who see every outlet");
+    const q = parse(z.object({ from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() }), req.query);
+    ok(res, await consolidatedReport(q.from, q.to));
+  }),
+);
+
 reportsRouter.get(
   "/:type",
   handler(async (req, res) => {
     const run = REPORTS[param(req, "type")];
     if (!run) throw ApiError.notFound("Report");
-    ok(res, await run(parse(filters, req.query)));
+    ok(res, await run({ ...parse(filters, req.query), scope: requestScope(req) }));
   }),
 );
