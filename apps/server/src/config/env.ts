@@ -19,6 +19,8 @@ const envSchema = z.object({
   BREVO_SENDER_EMAIL: optionalText,
   BREVO_SENDER_NAME: optionalText,
   PUPPETEER_EXECUTABLE_PATH: z.string().optional(),
+  GROQ_API_KEY: optionalText,
+  GROQ_MODEL: z.string().default("qwen/qwen3.8-27b"),
   /** Number of proxies in front of the API. Vercel (rewrite) + Render = 2, so req.ip is the visitor. */
   TRUST_PROXY: z.coerce.number().int().min(0).max(5).default(1),
 });
