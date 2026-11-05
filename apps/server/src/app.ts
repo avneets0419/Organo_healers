@@ -26,6 +26,8 @@ export function createApp() {
       credentials: true,
     }),
   );
+  // Scanned invoice pages arrive as images (one page per request); everything else stays small.
+  app.use("/api/ocr", express.json({ limit: "6mb" }));
   app.use(express.json({ limit: "2mb" }));
   app.use(cookieParser());
   if (process.env.NODE_ENV !== "test") {
