@@ -1,5 +1,13 @@
 /** RFC 4180-style CSV: quoted fields, escaped quotes, commas/newlines inside quotes. */
 export function parseCsv(text: string): Record<string, string>[] {
+  const [header, ...body] = parseCsvRows(text);
+  if (!header) return [];
+  const keys = header.map((h) => h.trim());
+  return body.map((r) => Object.fromEntries(keys.map((k, i) => [k, (r[i] ?? "").trim()])));
+}
+
+/** Raw rows (non-empty), for files whose header isn't the first line (bank statements). */
+export function parseCsvRows(text: string): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = "";
@@ -30,10 +38,7 @@ export function parseCsv(text: string): Record<string, string>[] {
     row.push(field);
     rows.push(row);
   }
-  const [header, ...body] = rows.filter((r) => r.some((c) => c.trim()));
-  if (!header) return [];
-  const keys = header.map((h) => h.trim());
-  return body.map((r) => Object.fromEntries(keys.map((k, i) => [k, (r[i] ?? "").trim()])));
+  return rows.filter((r) => r.some((c) => c.trim())).map((r) => r.map((c) => c.trim()));
 }
 
 function cell(v: unknown): string {
