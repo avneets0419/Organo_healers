@@ -20,6 +20,7 @@ import { ErrorState } from "@/components/common/error-state";
 import { SectionCard } from "@/components/common/section-card";
 import { CustomerStatusBadge, StatusBadge } from "@/components/documents/status-badge";
 import { docPath } from "@/components/documents/use-document-actions";
+import { useOutlet } from "@/hooks/use-outlet";
 import { FollowUpDialog } from "@/components/followups/followup-dialog";
 import { FollowUpList } from "@/components/followups/followup-list";
 import { Button } from "@/components/ui/button";
@@ -34,9 +35,12 @@ import { fmtDate, fmtRelative } from "@/lib/format";
 import { toast } from "@/lib/toast";
 import type { Activity, FollowUp, Payment } from "@/lib/types";
 import { CustomerFormDialog, type CustomerFormValues } from "./customer-form-dialog";
+import { CustomerAccounts } from "./customer-accounts";
 import { LogActivityDialog } from "./log-activity-dialog";
 
 interface CustomerDoc {
+  /** One shared customer; each document says which outlet it was issued at. */
+  outlet?: { id: string; name: string; code: string };
   id: string;
   type: DocumentType;
   number: string;
@@ -59,7 +63,7 @@ interface CustomerDetailData extends CustomerFormValues {
   lastContactAt: string | null;
   createdAt: string;
   documents: CustomerDoc[];
-  payments: Array<Payment & { document: { number: string } }>;
+  payments: Array<Payment & { number?: string | null; document: { number: string } | null }>;
   metrics: {
     totalRevenue: string;
     paid: string;
@@ -202,6 +206,7 @@ export function CustomerDetailView({ id }: { id: string }) {
       <Tabs defaultValue="overview" className="mt-6">
         <TabsList variant="underline" className="w-full justify-start *:data-[slot=tabs-tab]:grow-0 *:data-[slot=tabs-tab]:px-3 overflow-x-auto border-b">
           <TabsTab value="overview">Overview</TabsTab>
+          <TabsTab value="accounts">Accounts</TabsTab>
           <TabsTab value="invoices">Invoices ({invoices.length})</TabsTab>
           <TabsTab value="proformas">Proformas ({proformas.length})</TabsTab>
           <TabsTab value="activity">Activity</TabsTab>
@@ -238,6 +243,9 @@ export function CustomerDetailView({ id }: { id: string }) {
               <ActivityTimeline items={activities.data?.slice(0, 15)} loading={activities.isLoading} />
             </SectionCard>
           </div>
+        </TabsPanel>
+        <TabsPanel value="accounts" className="pt-4">
+          <CustomerAccounts id={c.id} name={c.name} />
         </TabsPanel>
         <TabsPanel value="invoices" className="pt-4">
           <SectionCard>
@@ -286,9 +294,15 @@ export function CustomerDetailView({ id }: { id: string }) {
                     <TableRow key={p.id}>
                       <TableCell className="tabular">{fmtDate(p.paidAt)}</TableCell>
                       <TableCell className="tabular">
-                        <Link className="hover:underline" href={`/invoices/${p.documentId}`}>
-                          {p.document.number}
-                        </Link>
+                        {p.document ? (
+                          <Link className="hover:underline" href={`/invoices/${p.documentId}`}>
+                            {p.document.number}
+                          </Link>
+                        ) : (
+                          <Link className="hover:underline" href={`/payments/${p.id}`}>
+                            {p.number ?? "Receipt"}
+                          </Link>
+                        )}
                       </TableCell>
                       <TableCell>{PAYMENT_METHOD_LABEL[p.method]}</TableCell>
                       <TableCell className="text-muted-foreground">{p.reference ?? "-"}</TableCell>
@@ -325,6 +339,7 @@ function Metric({ label, value, hint, tone }: { label: string; value: string; hi
 }
 
 function DocTable({ docs, showType, empty = "No documents yet." }: { docs: CustomerDoc[]; showType?: boolean; empty?: string }) {
+  const { multi } = useOutlet();
   if (!docs.length) return <p className="py-6 text-center text-sm text-muted-foreground">{empty}</p>;
   return (
     <Table>
@@ -345,6 +360,7 @@ function DocTable({ docs, showType, empty = "No documents yet." }: { docs: Custo
                 {d.number}
               </Link>
               {d.derivedDocuments[0] && <div className="text-xs font-normal text-muted-foreground">to {d.derivedDocuments[0].number}</div>}
+              {multi && d.outlet && <div className="text-xs font-normal text-muted-foreground">{d.outlet.name}</div>}
             </TableCell>
             {showType && <TableCell className="hidden text-muted-foreground sm:table-cell">{d.type === "INVOICE" ? "Invoice" : "Proforma"}</TableCell>}
             <TableCell className="text-muted-foreground tabular">{fmtDate(d.issueDate)}</TableCell>

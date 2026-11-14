@@ -2,10 +2,11 @@
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { formatPhone } from "@organo/shared";
+import { checkGstin, formatPhone, GST_STATES } from "@organo/shared";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogDescription, DialogFooter, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { api, ApiClientError } from "@/lib/api";
 import { toast } from "@/lib/toast";
@@ -22,6 +23,9 @@ export interface CustomerFormValues {
   city: string | null;
   source: string | null;
   notes: string | null;
+  stateCode?: string | null;
+  creditDays?: number | string | null;
+  creditLimit?: string | null;
 }
 
 const empty: CustomerFormValues = {
@@ -64,7 +68,8 @@ function CustomerForm({ onOpenChange, customer, onSaved }: Props) {
 
   const save = useMutation({
     mutationFn: () => {
-      const { id, ...body } = v;
+      const { id, ...rest } = v;
+      const body = { ...rest, creditDays: rest.creditDays === "" || rest.creditDays == null ? null : Number(rest.creditDays), creditLimit: rest.creditLimit || null, stateCode: rest.stateCode || null };
       return id ? api.patch<{ id: string; name: string }>(`/customers/${id}`, body) : api.post<{ id: string; name: string }>("/customers", body);
     },
     onSuccess: (c) => {
@@ -82,7 +87,7 @@ function CustomerForm({ onOpenChange, customer, onSaved }: Props) {
   const field = (k: keyof CustomerFormValues, label: string, props: React.ComponentProps<typeof Input> = {}) => (
     <label className="grid gap-1.5 text-sm font-medium">
       {label}
-      <Input value={(v[k] as string | null) ?? ""} onChange={set(k)} aria-invalid={!!errors[k] || undefined} {...props} />
+      <Input value={v[k] == null ? "" : String(v[k])} onChange={set(k)} aria-invalid={!!errors[k] || undefined} {...props} />
       {errors[k] && <span className="text-xs font-normal text-destructive-foreground">{errors[k]![0]}</span>}
     </label>
   );
@@ -106,6 +111,26 @@ function CustomerForm({ onOpenChange, customer, onSaved }: Props) {
             {field("gstin", "GSTIN")}
             {field("city", "City")}
             {field("source", "Source", { placeholder: "Referral, Instagram" })}
+          </div>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div className="grid gap-1.5 text-sm font-medium">
+              State (for GST)
+              <Select value={v.stateCode ?? ""} onValueChange={(x) => setV((p) => ({ ...p, stateCode: (x as string) || null }))}>
+                <SelectTrigger aria-label="State">
+                  <SelectValue>{(x: string) => (x ? GST_STATES[x] : v.gstin && checkGstin(v.gstin).ok ? `From GSTIN: ${GST_STATES[v.gstin.slice(0, 2)]}` : "Same as yours")}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value="">Same as yours / from GSTIN</SelectItem>
+                  {Object.entries(GST_STATES).map(([c, n]) => (
+                    <SelectItem key={c} value={c}>
+                      {n}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            </div>
+            {field("creditDays", "Credit days", { inputMode: "numeric", placeholder: "15" })}
+            {field("creditLimit", "Credit limit", { inputMode: "decimal", className: "tabular" })}
           </div>
           <label className="grid gap-1.5 text-sm font-medium">
             Billing address
