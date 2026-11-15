@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { fmtDate } from "@/lib/format";
 import type { Payment } from "@/lib/types";
 
-export function VoidPaymentDialog({ payment, onClose, onConfirm, pending }: { payment: Payment | null; onClose: () => void; onConfirm: (reason: string) => void; pending: boolean }) {
+export function VoidPaymentDialog({ payment, onClose, onConfirm, pending }: { payment: Pick<Payment, "id" | "amount" | "method" | "paidAt"> | null; onClose: () => void; onConfirm: (reason: string) => void; pending: boolean }) {
   const [reason, setReason] = useState("");
   return (
     <Dialog

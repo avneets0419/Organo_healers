@@ -7,7 +7,7 @@ import { api } from "@/lib/api";
 import { toast } from "@/lib/toast";
 import type { DocumentDetail } from "@/lib/types";
 
-export const docPath = (d: { id: string; type: DocumentType }) => `/${d.type === "INVOICE" ? "invoices" : "proformas"}/${d.id}`;
+export const docPath = (d: { id: string; type: DocumentType }) => `/${d.type === "PROFORMA" ? "proformas" : "invoices"}/${d.id}`;
 
 export function useDocumentActions() {
   const qc = useQueryClient();

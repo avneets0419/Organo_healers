@@ -9,7 +9,9 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { MoneyAccountSelect } from "@/components/accounting/money-account-select";
 import { api } from "@/lib/api";
+import { accountsForOutlet, defaultMoneyAccount, useMoneyAccounts } from "@/lib/books";
 import { isoDay } from "@/lib/format";
 import { toast } from "@/lib/toast";
 
@@ -17,12 +19,15 @@ export function RecordPaymentDialog({
   documentId,
   number,
   balanceDue,
+  outletId,
   open,
   onOpenChange,
 }: {
   documentId: string;
   number: string;
   balanceDue: string;
+  /** The invoice's outlet: money is taken in at its till or bank. */
+  outletId?: string;
   open: boolean;
   onOpenChange: (v: boolean) => void;
 }) {
@@ -36,6 +41,11 @@ export function RecordPaymentDialog({
   const [reference, setReference] = useState("");
   const [paidAt, setPaidAt] = useState(isoDay());
   const [notes, setNotes] = useState("");
+  const accounts = useMoneyAccounts();
+  const [accountId, setAccountId] = useState<string | null>(null);
+  const active = accountsForOutlet(accounts.data ?? [], outletId);
+  const defaultAccount = defaultMoneyAccount(accounts.data ?? [], method, outletId);
+  const account = accountId ?? defaultAccount?.id ?? null;
 
   const valid = !!amount && dec(amount).gt(0) && dec(amount).lte(balanceDue);
   const m = useMutation({
@@ -45,10 +55,11 @@ export function RecordPaymentDialog({
         method,
         reference: reference || null,
         notes: notes || null,
+        ...(account ? { accountId: account } : {}),
         paidAt: new Date(`${paidAt}T12:00:00+05:30`),
       }),
     onSuccess: () => {
-      for (const k of [["document", documentId], ["documents"], ["customers"], ["customer"], ["dashboard"], ["activities"]]) qc.invalidateQueries({ queryKey: k });
+      for (const k of [["document", documentId], ["documents"], ["customers"], ["customer"], ["dashboard"], ["activities"], ["banking"], ["accounting"], ["payments"]]) qc.invalidateQueries({ queryKey: k });
       toast.success(`${formatINR(amount)} recorded on ${number}`);
       onOpenChange(false);
     },
@@ -134,6 +145,12 @@ export function RecordPaymentDialog({
               <Input value={reference} onChange={(e) => setReference(e.target.value)} placeholder={method === "CHEQUE" ? "Cheque no." : "UTR / txn id"} />
             </label>
           </div>
+          {active.length > 0 && (
+            <label className="grid gap-1.5 text-sm font-medium">
+              Received into
+              <MoneyAccountSelect value={account} onChange={setAccountId} outletId={outletId} />
+            </label>
+          )}
           <label className="grid gap-1.5 text-sm font-medium">
             Notes
             <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
