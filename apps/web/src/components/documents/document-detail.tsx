@@ -5,8 +5,11 @@ import {
   ArrowLeft,
   ArrowRightLeft,
   CalendarPlus,
+  BookCheck,
   CircleDollarSign,
   Copy,
+  FileMinus,
+  FilePlus,
   Download,
   ExternalLink,
   MessageCircle,
@@ -23,6 +26,7 @@ import {
   DOCUMENT_TYPE_LABEL,
   formatINR,
   formatPhone,
+  isReceivableType,
   manualStatusesFor,
   PAYMENT_METHOD_LABEL,
   type DocumentStatus,
@@ -42,11 +46,15 @@ import { copyText } from "@/lib/clipboard";
 import { toast } from "@/lib/toast";
 import type { Activity, DocumentDetail as Doc } from "@/lib/types";
 import { DocumentPreview } from "./document-preview";
+import { CreditNoteDialog, DebitNoteDialog } from "./note-dialogs";
 import { RecordPaymentDialog } from "./record-payment-dialog";
 import { SendMenu } from "./send-menu";
 import { StatusBadge } from "./status-badge";
 import { VoidPaymentDialog } from "./void-payment-dialog";
+import { useCan } from "@/hooks/use-me";
 import { usePageTitle } from "@/hooks/use-page-title";
+import { useOutlet } from "@/hooks/use-outlet";
+import { useBooksStart } from "@/lib/books";
 import { docPath, pdfUrl, useDocumentActions } from "./use-document-actions";
 
 export function DocumentDetailView({ id }: { id: string }) {
@@ -57,7 +65,20 @@ export function DocumentDetailView({ id }: { id: string }) {
   usePageTitle(doc ? `${doc.number} ${doc.customer.name}` : null);
   const [payOpen, setPayOpen] = useState(false);
   const [followOpen, setFollowOpen] = useState(false);
-  const [voiding, setVoiding] = useState<Doc["payments"][number] | null>(null);
+  const [voiding, setVoiding] = useState<{ id: string; amount: string; method: Doc["payments"][number]["method"]; paidAt: string } | null>(null);
+  const [noteOpen, setNoteOpen] = useState<"credit" | "debit" | null>(null);
+  const canBooks = useCan("accounting:read");
+  const { multi: multiOutlet } = useOutlet();
+  const booksStart = useBooksStart();
+
+  const finalize = useMutation({
+    mutationFn: () => api.post<Doc>(`/documents/${id}/finalize`),
+    onSuccess: (d) => {
+      for (const k of [["document", id], ["documents"], ["activities"], ["dashboard"], ["accounting"]]) qc.invalidateQueries({ queryKey: k });
+      toast.success(d.posting ? `${d.number} finalised and posted as ${d.posting.number}` : `${d.number} finalised`);
+    },
+    onError: (e) => toast.error(e),
+  });
 
   const voidPayment = useMutation({
     mutationFn: ({ paymentId, reason }: { paymentId: string; reason: string }) => api.post(`/payments/${paymentId}/void`, { reason }),
@@ -82,10 +103,19 @@ export function DocumentDetailView({ id }: { id: string }) {
   if (error || !doc) return <ErrorState error={error} onRetry={() => refetch()} title="Couldn't load this document" />;
 
   const isInvoice = doc.type === "INVOICE";
-  const locked = doc.status === "CONVERTED" || doc.status === "CANCELLED";
-  const listHref = isInvoice ? "/invoices" : "/proformas";
+  const isProforma = doc.type === "PROFORMA";
+  const isCreditNote = doc.type === "CREDIT_NOTE";
+  const receivable = isReceivableType(doc.type);
+  const locked = doc.status === "CONVERTED" || doc.status === "CANCELLED" || isCreditNote;
+  const listHref = isProforma ? "/proformas" : "/invoices";
   const derivedInvoice = doc.derivedDocuments.find((d) => d.type === "INVOICE");
-  const paidPct = dec(doc.grandTotal).gt(0) ? dec(doc.amountPaid).div(doc.grandTotal).mul(100).toNumber() : 0;
+  const settled = dec(doc.amountPaid).plus(doc.creditedTotal ?? 0);
+  const paidPct = dec(doc.grandTotal).gt(0) ? settled.div(doc.grandTotal).mul(100).toNumber() : 0;
+  const canPay = receivable && !["PAID", "CANCELLED"].includes(doc.status);
+  const canFinalize = receivable && doc.status === "DRAFT" && !doc.finalizedAt;
+  const canNote = isInvoice && doc.status !== "CANCELLED" && (doc.status !== "DRAFT" || !!doc.finalizedAt);
+  const booksFrom = booksStart.data?.booksFrom;
+  const beforeBooks = !!booksFrom && doc.issueDate.slice(0, 10) < booksFrom;
 
   // WhatsApp opened after the last confirmed send: ask the user what happened.
   const acts = activities.data ?? [];
@@ -96,13 +126,13 @@ export function DocumentDetailView({ id }: { id: string }) {
   return (
     <div className="mx-auto w-full max-w-[1400px] px-4 py-5 sm:px-6 sm:py-6">
       <div className="flex flex-wrap items-center gap-3">
-        <Button size="icon-sm" variant="ghost" render={<Link href={listHref} />} aria-label={`Back to ${isInvoice ? "invoices" : "proformas"}`}>
+        <Button size="icon-sm" variant="ghost" render={<Link href={listHref} />} aria-label={`Back to ${isProforma ? "proformas" : "invoices"}`}>
           <ArrowLeft />
         </Button>
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <h2 className="text-xl font-semibold tracking-tight tabular">{doc.number}</h2>
-            <StatusBadge status={doc.status} />
+            <StatusBadge status={doc.status} finalized={!!doc.finalizedAt} />
           </div>
           <p className="text-sm text-muted-foreground">
             {DOCUMENT_TYPE_LABEL[doc.type]} for{" "}
@@ -118,12 +148,17 @@ export function DocumentDetailView({ id }: { id: string }) {
               <PencilLine /> Edit
             </Button>
           )}
-          {!isInvoice && !derivedInvoice && doc.status !== "REJECTED" && doc.status !== "CANCELLED" && (
+          {canFinalize && (
+            <Button variant="outline" loading={finalize.isPending} onClick={() => finalize.mutate()}>
+              <BookCheck /> Finalise
+            </Button>
+          )}
+          {isProforma && !derivedInvoice && doc.status !== "REJECTED" && doc.status !== "CANCELLED" && (
             <Button variant="outline" loading={convert.isPending} onClick={() => convert.mutate(doc.id)}>
               <ArrowRightLeft /> Convert to invoice
             </Button>
           )}
-          {isInvoice && !["PAID", "CANCELLED"].includes(doc.status) && (
+          {canPay && (
             <Button variant="outline" onClick={() => setPayOpen(true)}>
               <CircleDollarSign /> Record payment
             </Button>
@@ -148,17 +183,32 @@ export function DocumentDetailView({ id }: { id: string }) {
               >
                 <Copy /> Copy public link
               </MenuItem>
+              {canNote && (
+                <>
+                  <MenuSeparator />
+                  <MenuItem onClick={() => setNoteOpen("credit")}>
+                    <FileMinus /> Issue credit note
+                  </MenuItem>
+                  <MenuItem onClick={() => setNoteOpen("debit")}>
+                    <FilePlus /> Issue debit note
+                  </MenuItem>
+                </>
+              )}
               <MenuSeparator />
               <MenuItem onClick={() => setFollowOpen(true)}>
                 <CalendarPlus /> Schedule follow-up
               </MenuItem>
-              <MenuItem onClick={() => duplicate.mutate({ id: doc.id })}>
-                <Copy /> Duplicate
-              </MenuItem>
-              <MenuItem onClick={() => duplicate.mutate({ id: doc.id, type: isInvoice ? "PROFORMA" : "INVOICE" })}>
-                <Copy /> Duplicate as {isInvoice ? "proforma" : "invoice"}
-              </MenuItem>
-              {doc.status !== "CONVERTED" && (
+              {(isInvoice || isProforma) && (
+                <>
+                  <MenuItem onClick={() => duplicate.mutate({ id: doc.id })}>
+                    <Copy /> Duplicate
+                  </MenuItem>
+                  <MenuItem onClick={() => duplicate.mutate({ id: doc.id, type: isInvoice ? "PROFORMA" : "INVOICE" })}>
+                    <Copy /> Duplicate as {isInvoice ? "proforma" : "invoice"}
+                  </MenuItem>
+                </>
+              )}
+              {doc.status !== "CONVERTED" && !isCreditNote && (
                 <>
                   <MenuSeparator />
                   <MenuSub>
@@ -209,7 +259,7 @@ export function DocumentDetailView({ id }: { id: string }) {
                 <span className="text-muted-foreground">Total</span>
                 <span className="text-2xl font-semibold tracking-tight tabular">{formatINR(doc.grandTotal)}</span>
               </div>
-              {isInvoice && (
+              {receivable && (
                 <div className="grid gap-1.5">
                   <Meter value={Math.min(100, paidPct)}>
                     <MeterTrack>
@@ -217,7 +267,10 @@ export function DocumentDetailView({ id }: { id: string }) {
                     </MeterTrack>
                   </Meter>
                   <div className="flex justify-between text-xs text-muted-foreground tabular">
-                    <span>Paid {formatINR(doc.amountPaid)}</span>
+                    <span>
+                      Paid {formatINR(doc.amountPaid)}
+                      {dec(doc.creditedTotal ?? 0).gt(0) && `, credited ${formatINR(doc.creditedTotal)}`}
+                    </span>
                     <span>Due {formatINR(doc.balanceDue)}</span>
                   </div>
                 </div>
@@ -235,19 +288,28 @@ export function DocumentDetailView({ id }: { id: string }) {
                     <dd className="text-right tabular">{formatPhone(doc.customer.phone)}</dd>
                   </>
                 )}
+                {multiOutlet && (
+                  <>
+                    <dt className="text-muted-foreground">Outlet</dt>
+                    <dd className="text-right">
+                      {doc.outlet.name}
+                      {!doc.outlet.isActive && <span className="text-muted-foreground"> (closed)</span>}
+                    </dd>
+                  </>
+                )}
                 <dt className="text-muted-foreground">Issued</dt>
                 <dd className="text-right tabular">{fmtDate(doc.issueDate)}</dd>
-                {isInvoice ? (
+                {receivable ? (
                   <>
                     <dt className="text-muted-foreground">Due</dt>
                     <dd className="text-right tabular">{fmtDate(doc.dueDate) || "-"}</dd>
                   </>
-                ) : (
+                ) : isProforma ? (
                   <>
                     <dt className="text-muted-foreground">Valid until</dt>
                     <dd className="text-right tabular">{fmtDate(doc.validUntil) || "-"}</dd>
                   </>
-                )}
+                ) : null}
                 <dt className="text-muted-foreground">Sent</dt>
                 <dd className="text-right">{doc.sentAt ? fmtDate(doc.sentAt) : "Not yet"}</dd>
                 <dt className="text-muted-foreground">Viewed</dt>
@@ -264,7 +326,7 @@ export function DocumentDetailView({ id }: { id: string }) {
                 )}
                 {doc.derivedDocuments.map((d) => (
                   <div key={d.id} className="contents">
-                    <dt className="text-muted-foreground">{d.type === "INVOICE" ? "Invoice" : "Copy"}</dt>
+                    <dt className="text-muted-foreground">{d.type === doc.type ? "Copy" : DOCUMENT_TYPE_LABEL[d.type]}</dt>
                     <dd className="text-right tabular">
                       <Link href={docPath(d)} className="hover:underline">
                         {d.number}
@@ -272,6 +334,26 @@ export function DocumentDetailView({ id }: { id: string }) {
                     </dd>
                   </div>
                 ))}
+                {!isProforma && canBooks && (
+                  <>
+                    <dt className="text-muted-foreground">Books</dt>
+                    <dd className="text-right tabular">
+                      {doc.posting ? (
+                        <Link href={`/accounting/journals/${doc.posting.id}`} className="hover:underline">
+                          {doc.posting.number}
+                        </Link>
+                      ) : doc.status === "CANCELLED" ? (
+                        <span className="text-muted-foreground">Not posted</span>
+                      ) : beforeBooks ? (
+                        <span className="text-muted-foreground">Before books start</span>
+                      ) : doc.status === "DRAFT" && !doc.finalizedAt ? (
+                        <span className="text-muted-foreground">Posts when finalised</span>
+                      ) : (
+                        <span className="text-muted-foreground">Not posted</span>
+                      )}
+                    </dd>
+                  </>
+                )}
                 {doc.createdBy && (
                   <>
                     <dt className="text-muted-foreground">Created by</dt>
@@ -281,11 +363,11 @@ export function DocumentDetailView({ id }: { id: string }) {
               </dl>
           </SectionCard>
 
-          {isInvoice && (
+          {receivable && (
             <SectionCard
               title="Payments"
               action={
-                !["PAID", "CANCELLED"].includes(doc.status) && (
+                canPay && (
                   <Button size="xs" variant="outline" onClick={() => setPayOpen(true)}>
                     Record
                   </Button>
@@ -301,18 +383,27 @@ export function DocumentDetailView({ id }: { id: string }) {
                     {doc.payments.map((p) => (
                       <li key={p.id} className="group flex items-start justify-between gap-3 text-sm">
                         <div>
-                          <div className="font-medium tabular">{formatINR(p.amount)}</div>
+                          <div className="font-medium tabular">
+                            {formatINR(p.amount)}
+                            {p.number && (
+                              <Link href={`/payments/${p.id}`} className="ml-2 text-xs font-normal text-muted-foreground hover:underline">
+                                {p.number}
+                              </Link>
+                            )}
+                          </div>
                           <div className="text-xs text-muted-foreground">
                             {PAYMENT_METHOD_LABEL[p.method]}, {fmtDate(p.paidAt)}
+                            {p.account && ` into ${p.account}`}
                             {p.reference && `, ref ${p.reference}`}
                           </div>
+                          {dec(p.paymentTotal).gt(p.amount) && <div className="text-xs text-muted-foreground">Part of a {formatINR(p.paymentTotal)} payment</div>}
                         </div>
                         <Button
                           size="icon-xs"
                           variant="ghost"
                           aria-label="Void payment"
                           className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-                          onClick={() => setVoiding(p)}
+                          onClick={() => setVoiding({ id: p.id, amount: p.paymentTotal, method: p.method, paidAt: p.paidAt })}
                         >
                           <Undo2 />
                         </Button>
@@ -329,7 +420,13 @@ export function DocumentDetailView({ id }: { id: string }) {
         </aside>
       </div>
 
-      {isInvoice && <RecordPaymentDialog key={doc.balanceDue} documentId={doc.id} number={doc.number} balanceDue={doc.balanceDue} open={payOpen} onOpenChange={setPayOpen} />}
+      {canNote && (
+        <>
+          <CreditNoteDialog doc={doc} open={noteOpen === "credit"} onOpenChange={(o) => setNoteOpen(o ? "credit" : null)} />
+          <DebitNoteDialog doc={doc} open={noteOpen === "debit"} onOpenChange={(o) => setNoteOpen(o ? "debit" : null)} />
+        </>
+      )}
+      {receivable && <RecordPaymentDialog key={doc.balanceDue} outletId={doc.outlet.id} documentId={doc.id} number={doc.number} balanceDue={doc.balanceDue} open={payOpen} onOpenChange={setPayOpen} />}
       <VoidPaymentDialog payment={voiding} onClose={() => setVoiding(null)} pending={voidPayment.isPending} onConfirm={(reason) => voiding && voidPayment.mutate({ paymentId: voiding.id, reason })} />
       <FollowUpDialog
         open={followOpen}

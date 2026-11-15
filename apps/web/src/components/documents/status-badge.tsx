@@ -16,7 +16,14 @@ const DOC_VARIANT: Record<DocumentStatus, BadgeProps["variant"]> = {
   CANCELLED: "secondary",
 };
 
-export function StatusBadge({ status, size = "default" }: { status: DocumentStatus; size?: BadgeProps["size"] }) {
+export function StatusBadge({ status, size = "default", finalized }: { status: DocumentStatus; size?: BadgeProps["size"]; finalized?: boolean }) {
+  // A draft that has been finalised is in the books but not yet sent.
+  if (status === "DRAFT" && finalized)
+    return (
+      <Badge variant="outline" size={size}>
+        Finalised
+      </Badge>
+    );
   return (
     <Badge variant={DOC_VARIANT[status]} size={size} className={status === "CANCELLED" ? "line-through" : undefined}>
       {DOCUMENT_STATUS_LABEL[status]}
