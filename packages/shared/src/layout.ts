@@ -9,6 +9,7 @@ import { z } from "zod";
 export const COLUMN_KEYS = [
   "sr",
   "item",
+  "hsn",
   "description",
   "bagSize",
   "height",
@@ -94,6 +95,8 @@ export function allColumns(): ColumnConfig[] {
   return [
     col("sr", "#", true, 0.5, "left"),
     col("item", "Item", true, 4, "left"),
+    // Shown only when a line has an HSN/SAC (older invoices have none, so nothing changes for them).
+    col("hsn", "HSN", true, 1, "left"),
     col("description", "Description", false, 3, "left"),
     col("bagSize", "Bag size", false, 1.2, "center"),
     col("height", "Height", false, 1.1, "center"),
@@ -129,6 +132,27 @@ export const DEFAULT_SECTIONS: SectionsConfig = {
   showFooter: true,
 };
 
+/**
+ * Columns the renderer actually prints, in order:
+ *  - Discount always shows when any line has a discount (customers must see it),
+ *    placed just before Amount if the layout had it hidden.
+ *  - HSN shows only when some line has one.
+ */
+export function printedColumns(
+  columns: ColumnConfig[],
+  items: Array<{ discountAmount?: string | null; hsnCode?: string | null }>,
+): ColumnConfig[] {
+  const anyDiscount = items.some((i) => !!i.discountAmount && Number(i.discountAmount) > 0);
+  const anyHsn = items.some((i) => !!i.hsnCode?.trim());
+  const out = columns.filter((c) => c.visible && (c.key !== "hsn" || anyHsn));
+  if (anyDiscount && !out.some((c) => c.key === "discount")) {
+    const d = columns.find((c) => c.key === "discount") ?? { key: "discount" as const, label: "Discount", visible: true, width: 1.1, align: "right" as const };
+    const at = out.findIndex((c) => c.key === "total");
+    out.splice(at >= 0 ? at : out.length, 0, { ...d, visible: true });
+  }
+  return out;
+}
+
 export interface LayoutPreset {
   key: string;
   name: string;
@@ -158,14 +182,14 @@ export const LAYOUT_PRESETS: LayoutPreset[] = [
     key: "particulars",
     name: "Particulars with MRP",
     description: "Pots, plants and services with MRP and your rate.",
-    apply: (c) => setCols(c, ["sr", "item", "qty", "mrp", "rate", "total"], { item: "Particulars" }),
+    apply: (c) => setCols(c, ["sr", "item", "hsn", "qty", "mrp", "rate", "total"], { item: "Particulars" }),
   },
   {
     key: "trees",
     name: "Trees & saplings",
     description: "Bag size and height columns for plantation orders.",
     apply: (c) =>
-      setCols(c, ["sr", "item", "bagSize", "height", "qty", "rate", "total"], {
+      setCols(c, ["sr", "item", "hsn", "bagSize", "height", "qty", "rate", "total"], {
         item: "Tree / local name",
         bagSize: "Bag size (in)",
         height: "Height (ft)",
@@ -175,13 +199,13 @@ export const LAYOUT_PRESETS: LayoutPreset[] = [
     key: "gst",
     name: "Tax invoice",
     description: "Adds discount and GST columns.",
-    apply: (c) => setCols(c, ["sr", "item", "qty", "rate", "discount", "tax", "total"]),
+    apply: (c) => setCols(c, ["sr", "item", "hsn", "qty", "rate", "discount", "tax", "total"]),
   },
   {
     key: "simple",
     name: "Simple",
     description: "Item, quantity, rate and amount only.",
-    apply: (c) => setCols(c, ["sr", "item", "qty", "rate", "total"]),
+    apply: (c) => setCols(c, ["sr", "item", "hsn", "qty", "rate", "total"]),
   },
 ];
 
@@ -209,7 +233,14 @@ export function normalizeLayout(raw: unknown): DocumentLayout {
     const parsed = columnSchema.safeParse(c);
     if (parsed.success && !columns.some((x) => x.key === parsed.data.key)) columns.push(parsed.data);
   }
-  for (const c of allColumns()) if (!known.has(c.key)) columns.push({ ...c, visible: false });
+  for (const c of allColumns()) {
+    if (known.has(c.key)) continue;
+    // HSN arrived later: slot it next to the item, visible (it hides itself on lines without one).
+    if (c.key === "hsn") {
+      const at = columns.findIndex((x) => x.key === "item");
+      columns.splice(at >= 0 ? at + 1 : columns.length, 0, { ...c });
+    } else columns.push({ ...c, visible: false });
+  }
   const sections = { ...DEFAULT_SECTIONS, ...(r.sections ?? {}) };
   const header = headerOverridesSchema.safeParse(r.header ?? {});
   return {
