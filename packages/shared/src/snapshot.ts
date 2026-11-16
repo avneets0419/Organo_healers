@@ -39,6 +39,8 @@ export interface RenderableItem {
   sku?: string | null;
   description?: string | null;
   unit?: string | null;
+  /** HSN/SAC saved with the line (none on older invoices). */
+  hsnCode?: string | null;
   kind?: ProductKind | null;
   attributes?: Record<string, unknown> | null;
   quantity: string;
@@ -92,6 +94,8 @@ export interface RenderableDocument {
   footer?: string | null;
   layout: DocumentLayout;
   sourceNumber?: string | null; // proforma this invoice was converted from
+  /** GST state code of the place of supply; with the business GSTIN it decides CGST+SGST or IGST. */
+  placeOfSupply?: string | null;
 }
 
 export function joinAddress(parts: Array<string | null | undefined>): string | null {
