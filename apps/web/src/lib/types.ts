@@ -36,8 +36,11 @@ export interface Product {
   taxRate: string;
   hsnCode: string | null;
   trackStock: boolean;
+  /** Quantity for the outlet(s) in view: one outlet's own, or the whole business's. */
   stockQuantity: string;
   lowStockThreshold: string | null;
+  /** Each visible outlet's quantity and low-stock level. */
+  outletStocks?: OutletStock[];
   imageUrl: string | null;
   attributes: Record<string, string | boolean | null>;
   active: boolean;
@@ -94,6 +97,7 @@ export interface DocumentDetail {
   publicUrl: string;
   customerId: string;
   customer: { id: string; name: string; phone: string | null; email: string | null; status: CustomerStatus };
+  outlet: { id: string; name: string; code: string; isActive: boolean };
   customerSnapshot: { billingAddress?: string | null; shippingAddress?: string | null; name: string; phone?: string | null; email?: string | null };
   issueDate: string;
   dueDate: string | null;
@@ -111,7 +115,10 @@ export interface DocumentDetail {
   groups: DocumentGroup[];
   sourceDocument: { id: string; number: string; type: DocumentType; status: DocumentStatus } | null;
   derivedDocuments: Array<{ id: string; number: string; type: DocumentType; status: DocumentStatus; grandTotal: string }>;
-  payments: Payment[];
+  payments: DocumentPayment[];
+  creditedTotal: string;
+  finalizedAt: string | null;
+  posting: { id: string; number: string; date: string } | null;
   createdBy: { id: string; name: string } | null;
   sentAt: string | null;
   viewedAt: string | null;
@@ -140,9 +147,23 @@ export interface DocumentRow {
   viewedAt: string | null;
   publicToken: string;
   customer: { id: string; name: string; phone: string | null; email: string | null };
+  outlet?: { id: string; name: string; code: string };
   sourceDocument: { id: string; number: string } | null;
   derivedDocuments: Array<{ id: string; number: string }>;
   _count: { items: number };
+}
+
+/** What one payment put against this document (a payment may cover several). */
+export interface DocumentPayment {
+  id: string;
+  number: string | null;
+  amount: string;
+  paymentTotal: string;
+  method: PaymentMethod;
+  reference: string | null;
+  notes: string | null;
+  paidAt: string;
+  account: string | null;
 }
 
 export interface Payment {
@@ -164,6 +185,7 @@ export interface Settings {
   tagline: string | null;
   logoUrl: string | null;
   gstNumber: string | null;
+  pan: string | null;
   addressLine1: string | null;
   addressLine2: string | null;
   city: string | null;
@@ -247,4 +269,15 @@ export interface Movement {
   product?: { id: string; name: string; sku: string; unit: string };
   user: { name: string } | null;
   document: { id: string; number: string; type: DocumentType } | null;
+  /** Where it happened; `balanceAfter` is that outlet's stock. */
+  outlet?: { id: string; name: string; code: string };
+  transfer?: { id: string; number: string } | null;
+}
+
+export interface OutletStock {
+  outletId: string;
+  name: string;
+  code: string;
+  quantity: string;
+  lowStockThreshold: string | null;
 }
