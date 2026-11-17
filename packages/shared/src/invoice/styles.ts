@@ -91,6 +91,8 @@ export const DOCUMENT_CSS = /* css */ `
 .ohd-totals td { padding: 1.1mm 0; font-size: 9pt; }
 .ohd-totals td:last-child { text-align: right; }
 .ohd-totals .ohd-t-muted td { color: var(--ohd-muted); }
+.ohd-totals .ohd-t-sub td { border-top: 0.5pt solid var(--ohd-line, #e3e8df); font-weight: 560; }
+.ohd-disc-amt { display: block; margin-top: 0.2mm; }
 .ohd-totals .ohd-t-grand td { border-top: 1pt solid var(--ohd-ink); padding-top: 2.4mm; font-size: 12.5pt; font-weight: 650; letter-spacing: -0.01em; }
 .ohd-totals .ohd-t-balance td { font-weight: 600; color: var(--ohd-brand-ink); }
 
