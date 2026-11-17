@@ -36,7 +36,17 @@ export async function updateSettings(data: z.output<typeof settingsInput>, userI
   return updated;
 }
 
-export function businessSnapshot(s: BusinessSettings): BusinessSnapshot {
+export function outletSnapshot(o: { name: string; code: string; address: string | null; city: string | null; pincode: string | null; phone: string | null } | null | undefined) {
+  if (!o) return null;
+  return {
+    name: o.name,
+    code: o.code,
+    address: joinAddress([o.address, o.city && o.pincode ? `${o.city} ${o.pincode}` : (o.city ?? o.pincode)]),
+    phone: o.phone ? formatPhone(o.phone) : null,
+  };
+}
+
+export function businessSnapshot(s: BusinessSettings, outlet?: Parameters<typeof outletSnapshot>[0]): BusinessSnapshot {
   return {
     name: s.businessName,
     legalName: s.legalName,
@@ -54,6 +64,7 @@ export function businessSnapshot(s: BusinessSettings): BusinessSnapshot {
     accountNumber: s.accountNumber,
     ifsc: s.ifsc,
     paymentInstructions: s.paymentInstructions,
+    outlet: outletSnapshot(outlet),
   };
 }
 

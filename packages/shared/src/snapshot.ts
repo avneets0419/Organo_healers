@@ -19,6 +19,8 @@ export interface BusinessSnapshot {
   accountNumber?: string | null;
   ifsc?: string | null;
   paymentInstructions?: string | null;
+  /** The outlet where the document was issued. Same legal entity and GSTIN; its own address. */
+  outlet?: { name: string; code?: string | null; address?: string | null; phone?: string | null } | null;
 }
 
 /** Frozen copy of customer details at document creation time. */

@@ -141,6 +141,11 @@ export function DocumentRenderer({ doc, upiQrSvg, resolveUrl = (u) => u, withSty
           <div className="ohd-bizmeta">
             {b.legalName && b.legalName !== bizName && <p>{b.legalName}</p>}
             {S.showBusinessAddress && address && <p>{address}</p>}
+            {S.showBusinessAddress && b.outlet?.address && b.outlet.address !== address && (
+              <p>
+                Place of business: {b.outlet.name}, {b.outlet.address}
+              </p>
+            )}
             {S.showGst && gst && (
               <p>
                 GSTIN <strong>{gst}</strong>
