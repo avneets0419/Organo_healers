@@ -14,6 +14,12 @@ export interface AuthUser {
   roleKey: string;
   roleName: string;
   permissions: string[];
+  /** Every outlet (owner, admin) or only the ones in `outletIds`. */
+  allOutlets: boolean;
+  /** Active outlet memberships (outlet ids), whatever `allOutlets` says. */
+  outletIds: string[];
+  /** Outlets where this user is the manager. */
+  managerOf: string[];
 }
 
 declare module "express-serve-static-core" {
@@ -64,10 +70,24 @@ export function invalidateUserCache(userId?: string) {
 async function findAuthUser(id: string): Promise<AuthUser | null> {
   const hit = userCache.get(id);
   if (hit && Date.now() - hit.at < USER_TTL_MS) return hit.user;
-  const user = await prisma.user.findUnique({ where: { id }, include: { role: true } });
-  const auth =
+  const user = await prisma.user.findUnique({
+    where: { id },
+    include: { role: true, outletMemberships: { where: { isActive: true, outlet: { isActive: true } }, select: { outletId: true, role: true } } },
+  });
+  const auth: AuthUser | null =
     user && user.active
-      ? { id: user.id, name: user.name, email: user.email, roleKey: user.role.key, roleName: user.role.name, permissions: user.role.permissions }
+      ? {
+          id: user.id,
+          name: user.name,
+          email: user.email,
+          roleKey: user.role.key,
+          roleName: user.role.name,
+          permissions: user.role.permissions,
+          // The owner role always sees the whole business.
+          allOutlets: user.role.key === "owner" || user.outletAccess === "ALL",
+          outletIds: user.outletMemberships.map((m) => m.outletId),
+          managerOf: user.outletMemberships.filter((m) => m.role === "MANAGER").map((m) => m.outletId),
+        }
       : null;
   userCache.set(id, { user: auth, at: Date.now() });
   return auth;
