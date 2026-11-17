@@ -221,6 +221,8 @@ export const documentItemInput = z.object({
   sku: optionalText(40),
   description: optionalText(1000),
   unit: optionalText(20),
+  /** HSN/SAC printed on the line. Defaults to the product's when the line comes from the catalog. */
+  hsnCode: optionalText(20),
   kind: z.enum(PRODUCT_KINDS).nullish(),
   attributes: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])).default({}),
   quantity: qtyInput,
@@ -322,6 +324,8 @@ export const paymentInput = z.object({
   reference: optionalText(120),
   notes: optionalText(500),
   paidAt: isoDate.default(() => new Date()),
+  /** Send the customer a WhatsApp and email receipt after the payment is saved. */
+  notifyCustomer: z.boolean().default(true),
 });
 
 // ─── CRM ─────────────────────────────────────────────────────────────────────
@@ -438,6 +442,8 @@ export const settingsInput = z
     emailSenderName: optionalText(120),
     emailReplyTo: emailInput,
     salespersonName: optionalText(120),
+    notifyPaymentEmail: z.boolean(),
+    notifyPaymentWhatsapp: z.boolean(),
   })
   .partial();
 export type SettingsInput = z.input<typeof settingsInput>;
