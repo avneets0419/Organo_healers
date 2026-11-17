@@ -3,7 +3,9 @@
 // Pragma pins the automatic JSX runtime for every consumer (Next, tsx, tsup, vitest).
 import type { CSSProperties, ReactNode } from "react";
 import { DOCUMENT_TYPE_LABEL } from "../enums";
-import type { ColumnConfig } from "../layout";
+import { stateCodeFromGstin as stateCodeOf } from "../gst";
+import { taxSummary } from "../tax-summary";
+import { printedColumns, type ColumnConfig } from "../layout";
 import { D, dec, formatINR, formatQty } from "../money";
 import { formatPhone } from "../phone";
 import type { RenderableDocument, RenderableItem } from "../snapshot";
@@ -42,6 +44,8 @@ function cell(col: ColumnConfig, item: RenderableItem, index: number): ReactNode
           {item.description && <div className="ohd-item-sub">{item.description}</div>}
         </>
       );
+    case "hsn":
+      return item.hsnCode?.trim() ? <span className="ohd-num">{item.hsnCode}</span> : dash;
     case "description":
       return item.description ?? dash;
     case "bagSize":
@@ -60,10 +64,13 @@ function cell(col: ColumnConfig, item: RenderableItem, index: number): ReactNode
       return <span className="ohd-num">{formatINR(item.rate)}</span>;
     case "discount":
       if (!dec(item.discountAmount).gt(0)) return dash;
-      return (
+      // Percent: the rate and what it took off the line. Fixed: the amount.
+      return item.discountType === "PERCENT" && item.discountValue ? (
         <span className="ohd-num">
-          {item.discountType === "PERCENT" && item.discountValue ? `${formatQty(item.discountValue)}%` : formatINR(item.discountAmount)}
+          {formatQty(item.discountValue)}%<span className="ohd-item-sub ohd-disc-amt">-{formatINR(item.discountAmount)}</span>
         </span>
+      ) : (
+        <span className="ohd-num">-{formatINR(item.discountAmount)}</span>
       );
     case "tax":
       return dec(item.taxRate).gt(0) ? <span className="ohd-num">{formatQty(item.taxRate)}%</span> : dash;
@@ -100,10 +107,14 @@ export function DocumentRenderer({ doc, upiQrSvg, resolveUrl = (u) => u, withSty
   const H = L.header ?? {};
   const b = doc.business;
   const c = doc.customer;
-  const cols = L.columns.filter((col) => col.visible);
+  const cols = printedColumns(
+    L.columns,
+    doc.groups.flatMap((g) => g.items),
+  );
   const totalWeight = cols.reduce((s, col) => s + col.width, 0) || 1;
   const t = doc.totals;
   const isInvoice = doc.type === "INVOICE";
+  const tax = taxSummary(t, { businessGstin: doc.business.gstNumber, placeOfSupply: doc.placeOfSupply ?? stateCodeOf(doc.customer.gstin) });
 
   const bizName = H.businessName ?? b.name;
   const tagline = H.tagline ?? b.tagline;
@@ -256,16 +267,25 @@ export function DocumentRenderer({ doc, upiQrSvg, resolveUrl = (u) => u, withSty
             )}
             {dec(t.discountTotal).gt(0) && (
               <tr className="ohd-t-muted">
-                <td>Discount{t.discountType === "PERCENT" && t.discountValue ? ` (${formatQty(t.discountValue)}%)` : ""}</td>
+                <td>{dec(t.itemDiscountTotal).gt(0) ? "Additional discount" : "Discount"}{t.discountType === "PERCENT" && t.discountValue ? ` (${formatQty(t.discountValue)}%)` : ""}</td>
                 <td className="ohd-num">-{formatINR(t.discountTotal)}</td>
               </tr>
             )}
-            {dec(t.taxTotal).gt(0) && (
-              <tr className="ohd-t-muted">
-                <td>GST</td>
-                <td className="ohd-num">{formatINR(t.taxTotal)}</td>
+            {tax.show && (
+              <tr className="ohd-t-sub">
+                <td>Taxable value</td>
+                <td className="ohd-num">{formatINR(tax.taxable)}</td>
               </tr>
             )}
+            {tax.lines.map((l) => (
+              <tr key={l.label} className="ohd-t-muted">
+                <td>
+                  {l.label}
+                  {tax.inclusive ? " (included)" : ""}
+                </td>
+                <td className="ohd-num">{formatINR(l.amount)}</td>
+              </tr>
+            ))}
             {!dec(t.roundOff).isZero() && (
               <tr className="ohd-t-muted">
                 <td>Round off</td>
@@ -276,7 +296,7 @@ export function DocumentRenderer({ doc, upiQrSvg, resolveUrl = (u) => u, withSty
               </tr>
             )}
             <tr className="ohd-t-grand">
-              <td>{isInvoice ? "Total" : "Estimated total"}</td>
+              <td>{isInvoice ? (hasPayments ? "Invoice total" : "Total payable") : doc.type === "CREDIT_NOTE" ? "Total credit" : "Estimated total"}</td>
               <td className="ohd-num">{formatINR(t.grandTotal)}</td>
             </tr>
             {isInvoice && hasPayments && (
