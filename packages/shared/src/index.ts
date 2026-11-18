@@ -12,3 +12,5 @@ export * from "./accounting";
 export * from "./gst";
 export * from "./purchasing";
 export * from "./outlets";
+export * from "./receipts";
+export * from "./tax-summary";
