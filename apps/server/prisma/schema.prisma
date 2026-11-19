@@ -98,24 +98,27 @@ model BusinessSettings {
   ifsc                String?
   paymentInstructions String?
 
-  invoicePrefix       String  @default("INV")
-  proformaPrefix      String  @default("PI")
-  numberPadding       Int     @default(4)
-  invoiceStartNumber  Int     @default(1)
-  proformaStartNumber Int     @default(1)
-  defaultTaxRate      Decimal @default(0) @db.Decimal(5, 2)
-  pricesIncludeTax    Boolean @default(false)
-  roundToRupee        Boolean @default(true)
-  invoiceDueDays      Int     @default(7)
-  proformaValidDays   Int     @default(15)
-  defaultNotes        String?
-  defaultTerms        String?
-  paymentTerms        String?
-  invoiceFooter       String?
-  defaultLayout       Json?
-  emailSenderName     String?
-  emailReplyTo        String?
-  salespersonName     String?
+  invoicePrefix         String  @default("INV")
+  proformaPrefix        String  @default("PI")
+  numberPadding         Int     @default(4)
+  invoiceStartNumber    Int     @default(1)
+  proformaStartNumber   Int     @default(1)
+  defaultTaxRate        Decimal @default(0) @db.Decimal(5, 2)
+  pricesIncludeTax      Boolean @default(false)
+  roundToRupee          Boolean @default(true)
+  invoiceDueDays        Int     @default(7)
+  proformaValidDays     Int     @default(15)
+  defaultNotes          String?
+  defaultTerms          String?
+  paymentTerms          String?
+  invoiceFooter         String?
+  defaultLayout         Json?
+  emailSenderName       String?
+  emailReplyTo          String?
+  salespersonName       String?
+  /// Payment receipts sent to the customer automatically after a payment is recorded.
+  notifyPaymentEmail    Boolean @default(true)
+  notifyPaymentWhatsapp Boolean @default(true)
 
   updatedAt DateTime @updatedAt
 }
@@ -188,14 +191,15 @@ model Customer {
   createdAt       DateTime       @default(now())
   updatedAt       DateTime       @updatedAt
 
-  contacts      CustomerContact[]
-  documents     Document[]
-  followUps     FollowUp[]
-  activities    Activity[]
-  payments      Payment[]
-  messages      MessageLog[]
-  journalLines  JournalLine[]
-  purchaseBills PurchaseBill[]
+  contacts             CustomerContact[]
+  documents            Document[]
+  followUps            FollowUp[]
+  activities           Activity[]
+  payments             Payment[]
+  messages             MessageLog[]
+  journalLines         JournalLine[]
+  purchaseBills        PurchaseBill[]
+  paymentNotifications PaymentNotification[]
 
   @@index([phone])
   @@index([email])
@@ -390,16 +394,17 @@ model Document {
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
-  groups       DocumentGroup[]
-  items        DocumentItem[]
-  payments     Payment[]
-  activities   Activity[]
-  views        DocumentView[]
-  followUps    FollowUp[]
-  movements    InventoryMovement[]
-  messages     MessageLog[]
-  journalLines JournalLine[]
-  allocations  PaymentAllocation[]
+  groups               DocumentGroup[]
+  items                DocumentItem[]
+  payments             Payment[]
+  activities           Activity[]
+  views                DocumentView[]
+  followUps            FollowUp[]
+  movements            InventoryMovement[]
+  messages             MessageLog[]
+  journalLines         JournalLine[]
+  allocations          PaymentAllocation[]
+  paymentNotifications PaymentNotification[]
 
   @@index([type, status])
   @@index([customerId])
@@ -437,6 +442,8 @@ model DocumentItem {
   sku         String?
   description String?
   unit        String?
+  /// HSN/SAC as it was when the line was saved (from the product). Older lines have none.
+  hsnCode     String?
   kind        ProductKind?
   attributes  Json         @default("{}")
 
@@ -473,31 +480,34 @@ model DocumentView {
 // can settle several invoices or bills through allocations; what isn't allocated is
 // an advance. A voided payment's journal entry is reversed.
 model Payment {
-  id           String              @id @default(cuid())
+  id             String                @id @default(cuid())
   /// Outlet whose till or account the money went through.
-  outletId     String
-  outlet       Outlet              @relation(fields: [outletId], references: [id], onDelete: Restrict)
-  number       String?             @unique // RCT/2026-27/0001, PAY/2026-27/0001 (older payments have none)
-  direction    PaymentDirection    @default(RECEIVED)
-  documentId   String? // legacy: the invoice an older payment was recorded against (see allocations)
-  document     Document?           @relation(fields: [documentId], references: [id], onDelete: Restrict)
-  customerId   String?
-  customer     Customer?           @relation(fields: [customerId], references: [id], onDelete: Restrict)
-  vendorId     String?
-  vendor       Vendor?             @relation(fields: [vendorId], references: [id], onDelete: Restrict)
-  accountId    String? // bank or cash account the money moved through
-  account      Account?            @relation(fields: [accountId], references: [id], onDelete: Restrict)
-  amount       Decimal             @db.Decimal(14, 2)
-  method       PaymentMethod
-  reference    String?
-  notes        String?
-  paidAt       DateTime
-  recordedById String?
-  recordedBy   User?               @relation(fields: [recordedById], references: [id])
-  voidedAt     DateTime?
-  createdAt    DateTime            @default(now())
-  journalLines JournalLine[]
-  allocations  PaymentAllocation[]
+  outletId       String
+  outlet         Outlet                @relation(fields: [outletId], references: [id], onDelete: Restrict)
+  number         String?               @unique // RCT/2026-27/0001, PAY/2026-27/0001 (older payments have none)
+  /// Client-sent key: a retried or double-clicked submission returns the first payment instead of a second one.
+  idempotencyKey String?               @unique
+  direction      PaymentDirection      @default(RECEIVED)
+  documentId     String? // legacy: the invoice an older payment was recorded against (see allocations)
+  document       Document?             @relation(fields: [documentId], references: [id], onDelete: Restrict)
+  customerId     String?
+  customer       Customer?             @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  vendorId       String?
+  vendor         Vendor?               @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  accountId      String? // bank or cash account the money moved through
+  account        Account?              @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  amount         Decimal               @db.Decimal(14, 2)
+  method         PaymentMethod
+  reference      String?
+  notes          String?
+  paidAt         DateTime
+  recordedById   String?
+  recordedBy     User?                 @relation(fields: [recordedById], references: [id])
+  voidedAt       DateTime?
+  createdAt      DateTime              @default(now())
+  journalLines   JournalLine[]
+  allocations    PaymentAllocation[]
+  notifications  PaymentNotification[]
 
   @@index([documentId])
   @@index([customerId])
@@ -743,6 +753,49 @@ enum ActivityType {
 
 // Small binary assets (logo, product photos) stored in Postgres so the app needs
 // no separate file storage. Served via /api/public/assets/:id.
+// ─── Payment notifications ───────────────────────────────────────────────────
+
+enum NotificationStatus {
+  PENDING // waiting for its first or next attempt
+  SENDING // an attempt is in progress
+  SENT // the provider accepted it (not proof of delivery)
+  FAILED // permanent error, or out of retries
+  SKIPPED // nothing to send to, channel off or not configured
+}
+
+/// One receipt per payment per channel (outbox). Rows are written in the payment's
+/// own transaction, so a rolled-back payment never leaves one behind; they are sent
+/// only after the commit. The unique key stops duplicates on retries.
+model PaymentNotification {
+  id                String             @id @default(cuid())
+  paymentId         String
+  payment           Payment            @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  /// The invoice when the payment settles exactly one; null for several or an advance.
+  documentId        String?
+  document          Document?          @relation(fields: [documentId], references: [id], onDelete: SetNull)
+  customerId        String
+  customer          Customer           @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  channel           MessageChannel
+  recipient         String?
+  templateName      String
+  status            NotificationStatus @default(PENDING)
+  /// Why it was skipped or failed, in words a person can act on.
+  errorMessage      String?
+  providerMessageId String?
+  /// Receipt content frozen at payment time (balances before and after), so retries send the same thing.
+  payload           Json
+  attemptCount      Int                @default(0)
+  nextAttemptAt     DateTime?
+  lastAttemptAt     DateTime?
+  sentAt            DateTime?
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+
+  @@unique([paymentId, channel])
+  @@index([status, nextAttemptAt])
+  @@index([customerId])
+}
+
 model Asset {
   id        String   @id @default(cuid())
   filename  String
