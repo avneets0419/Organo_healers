@@ -106,7 +106,7 @@ customersRouter.get(
       where: { archivedAt: null, ...customerSearchWhere(q) },
       orderBy: { updatedAt: "desc" },
       take: 8,
-      select: { id: true, name: true, companyName: true, phone: true, email: true, gstin: true, billingAddress: true, shippingAddress: true, status: true },
+      select: { id: true, name: true, companyName: true, phone: true, email: true, gstin: true, stateCode: true, billingAddress: true, shippingAddress: true, status: true },
     });
     ok(res, rows);
   }),

@@ -29,7 +29,7 @@ type DocumentData = z.output<typeof documentInput>;
 
 export const documentInclude = {
   groups: { orderBy: { position: "asc" }, include: { items: { orderBy: { position: "asc" } } } },
-  customer: { select: { id: true, name: true, phone: true, email: true, status: true } },
+  customer: { select: { id: true, name: true, phone: true, email: true, status: true, stateCode: true } },
   outlet: { select: { id: true, name: true, code: true, isActive: true } },
   sourceDocument: { select: { id: true, number: true, type: true, status: true } },
   derivedDocuments: { select: { id: true, number: true, type: true, status: true, grandTotal: true } },
@@ -101,6 +101,8 @@ async function writeGroups(tx: Tx, documentId: string, data: DocumentData, calc:
         sku: it.sku ?? p?.sku ?? null,
         description: it.description ?? null,
         unit: it.unit ?? p?.unit ?? null,
+        // Snapshot: a later change to the product's HSN never rewrites a saved line.
+        hsnCode: it.hsnCode ?? p?.hsnCode ?? null,
         kind: it.kind ?? p?.kind ?? null,
         attributes: (it.attributes ?? {}) as P.InputJsonValue,
         quantity: it.quantity,
@@ -423,6 +425,7 @@ function toInput(doc: FullDocument, type: DocumentType): DocumentData {
         sku: it.sku,
         description: it.description,
         unit: it.unit,
+        hsnCode: it.hsnCode,
         kind: it.kind,
         attributes: (it.attributes ?? {}) as Record<string, string | number | boolean | null>,
         quantity: it.quantity.toString(),
@@ -540,6 +543,7 @@ export function toRenderable(doc: FullDocument): RenderableDocument {
         sku: it.sku,
         description: it.description,
         unit: it.unit,
+        hsnCode: it.hsnCode,
         kind: it.kind,
         attributes: it.attributes as Record<string, unknown>,
         quantity: it.quantity.toString(),
@@ -572,6 +576,8 @@ export function toRenderable(doc: FullDocument): RenderableDocument {
     footer: doc.footer,
     layout: normalizeLayout(doc.layout),
     sourceNumber: doc.sourceDocument?.number ?? null,
+    // Recorded when the invoice is saved; the customer's state as a fallback for older rows.
+    placeOfSupply: doc.placeOfSupply ?? doc.customer.stateCode ?? null,
   };
 }
 
@@ -666,7 +672,7 @@ export async function createSalesDebitNote(
   return createDocument(
     {
       ...base,
-      groups: [{ name: "Additional charges", notes: null, items: [{ productId: null, name: input.description, sku: null, description: null, unit: null, kind: "SERVICE", attributes: {}, quantity: "1", mrp: null, rate: input.amount, discountType: null, discountValue: null, taxRate: input.taxRate }] }],
+      groups: [{ name: "Additional charges", notes: null, items: [{ productId: null, name: input.description, sku: null, description: null, unit: null, hsnCode: null, kind: "SERVICE", attributes: {}, quantity: "1", mrp: null, rate: input.amount, discountType: null, discountValue: null, taxRate: input.taxRate }] }],
       discountType: null,
       discountValue: null,
       issueDate: input.date,
