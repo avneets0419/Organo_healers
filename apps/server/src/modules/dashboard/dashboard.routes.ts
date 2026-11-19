@@ -2,6 +2,7 @@ import { Router } from "express";
 import { handler, ok } from "../../lib/http";
 import { Prisma, prisma } from "../../lib/prisma";
 import { serialize } from "../../lib/serialize";
+import { requestScope, scopeSql } from "../../lib/outlets";
 import { refreshOverdue } from "../documents/documents.service";
 
 export const dashboardRouter = Router();
@@ -15,8 +16,12 @@ const ISSUED = Prisma.sql`d."type" = 'INVOICE' AND d."status" NOT IN ('DRAFT', '
 
 dashboardRouter.get(
   "/",
-  handler(async (_req, res) => {
+  handler(async (req, res) => {
     await refreshOverdue();
+    // The outlet(s) in view: one outlet, the person's outlets, or the whole business.
+    const scope = requestScope(req);
+    const DS = scopeSql(scope, "d");
+    const PS = scopeSql(scope, "p");
 
     const periodsP = prisma.$queryRaw<
       Array<{ total: Prisma.Decimal | null; month: Prisma.Decimal | null; week: Prisma.Decimal | null; today: Prisma.Decimal | null; lastMonth: Prisma.Decimal | null }>
@@ -28,7 +33,7 @@ dashboardRouter.get(
         SUM(d."grandTotal") FILTER (WHERE date_trunc('month', d."issueDate" AT TIME ZONE ${TZ}) = date_trunc('month', (SELECT n FROM now_ist)) - INTERVAL '1 month') AS "lastMonth",
         SUM(d."grandTotal") FILTER (WHERE date_trunc('week', d."issueDate" AT TIME ZONE ${TZ}) = date_trunc('week', (SELECT n FROM now_ist))) AS week,
         SUM(d."grandTotal") FILTER (WHERE (d."issueDate" AT TIME ZONE ${TZ})::date = (SELECT n FROM now_ist)::date) AS today
-      FROM "Document" d WHERE ${ISSUED}`;
+      FROM "Document" d WHERE ${ISSUED} AND ${DS}`;
 
     const moneyP = prisma.$queryRaw<
       Array<{ outstanding: Prisma.Decimal | null; overdue: Prisma.Decimal | null; overdueCount: bigint; draftInvoices: Prisma.Decimal | null; pipeline: Prisma.Decimal | null; pipelineCount: bigint }>
@@ -40,12 +45,12 @@ dashboardRouter.get(
         SUM(d."grandTotal") FILTER (WHERE d."type" = 'INVOICE' AND d."status" = 'DRAFT') AS "draftInvoices",
         SUM(d."grandTotal") FILTER (WHERE d."type" = 'PROFORMA' AND d."status" IN ('DRAFT','SENT','VIEWED','NEGOTIATING','ACCEPTED')) AS pipeline,
         COUNT(*) FILTER (WHERE d."type" = 'PROFORMA' AND d."status" IN ('DRAFT','SENT','VIEWED','NEGOTIATING','ACCEPTED')) AS "pipelineCount"
-      FROM "Document" d`;
+      FROM "Document" d WHERE ${DS}`;
 
     const paidP = prisma.$queryRaw<Array<{ total: Prisma.Decimal | null; month: Prisma.Decimal | null }>>`
       SELECT SUM(p.amount) AS total,
         SUM(p.amount) FILTER (WHERE date_trunc('month', p."paidAt" AT TIME ZONE ${TZ}) = date_trunc('month', NOW() AT TIME ZONE ${TZ})) AS month
-      FROM "Payment" p WHERE p."voidedAt" IS NULL`;
+      FROM "Payment" p WHERE p."voidedAt" IS NULL AND ${PS}`;
 
     const countsP = prisma.$queryRaw<
       Array<{ invoices: bigint; proformas: bigint; proformasSent: bigint; proformasAccepted: bigint; proformasConverted: bigint; invoicesPaid: bigint; avgInvoice: Prisma.Decimal | null; avgProforma: Prisma.Decimal | null }>
@@ -59,7 +64,7 @@ dashboardRouter.get(
         COUNT(*) FILTER (WHERE d."type" = 'INVOICE' AND d."status" = 'PAID') AS "invoicesPaid",
         AVG(d."grandTotal") FILTER (WHERE ${ISSUED}) AS "avgInvoice",
         AVG(d."grandTotal") FILTER (WHERE d."type" = 'PROFORMA') AS "avgProforma"
-      FROM "Document" d`;
+      FROM "Document" d WHERE ${DS}`;
 
     // Last 12 months, including empty months, in India time.
     const revenueP = prisma.$queryRaw<Array<{ month: Date; invoiced: Prisma.Decimal | null; collected: Prisma.Decimal | null; quoted: Prisma.Decimal | null }>>`
@@ -67,9 +72,9 @@ dashboardRouter.get(
         SELECT generate_series(date_trunc('month', NOW() AT TIME ZONE ${TZ}) - INTERVAL '11 months', date_trunc('month', NOW() AT TIME ZONE ${TZ}), INTERVAL '1 month') AS month
       )
       SELECT m.month,
-        (SELECT SUM(d."grandTotal") FROM "Document" d WHERE ${ISSUED} AND date_trunc('month', d."issueDate" AT TIME ZONE ${TZ}) = m.month) AS invoiced,
-        (SELECT SUM(p.amount) FROM "Payment" p WHERE p."voidedAt" IS NULL AND date_trunc('month', p."paidAt" AT TIME ZONE ${TZ}) = m.month) AS collected,
-        (SELECT SUM(d."grandTotal") FROM "Document" d WHERE d."type" = 'PROFORMA' AND date_trunc('month', d."issueDate" AT TIME ZONE ${TZ}) = m.month) AS quoted
+        (SELECT SUM(d."grandTotal") FROM "Document" d WHERE ${ISSUED} AND ${DS} AND date_trunc('month', d."issueDate" AT TIME ZONE ${TZ}) = m.month) AS invoiced,
+        (SELECT SUM(p.amount) FROM "Payment" p WHERE p."voidedAt" IS NULL AND ${PS} AND date_trunc('month', p."paidAt" AT TIME ZONE ${TZ}) = m.month) AS collected,
+        (SELECT SUM(d."grandTotal") FROM "Document" d WHERE d."type" = 'PROFORMA' AND ${DS} AND date_trunc('month', d."issueDate" AT TIME ZONE ${TZ}) = m.month) AS quoted
       FROM months m ORDER BY m.month`;
 
     const topCustomersP = prisma.$queryRaw<Array<{ id: string; name: string; invoiced: Prisma.Decimal | null; quoted: Prisma.Decimal | null; docs: bigint }>>`
@@ -78,13 +83,13 @@ dashboardRouter.get(
         SUM(d."grandTotal") FILTER (WHERE d."type" = 'PROFORMA') AS quoted,
         COUNT(d.id) AS docs
       FROM "Customer" c JOIN "Document" d ON d."customerId" = c.id
-      WHERE d."status" <> 'CANCELLED'
+      WHERE d."status" <> 'CANCELLED' AND ${DS}
       GROUP BY c.id, c.name
       ORDER BY COALESCE(SUM(d."grandTotal") FILTER (WHERE ${ISSUED}), 0) DESC, SUM(d."grandTotal") DESC
       LIMIT 5`;
 
     // Product insight uses invoices when there are any, otherwise what's been quoted.
-    const productFilter = Prisma.sql`(CASE WHEN EXISTS (SELECT 1 FROM "Document" x WHERE x."type" = 'INVOICE' AND x."status" NOT IN ('DRAFT', 'CANCELLED'))
+    const productFilter = Prisma.sql`${DS} AND (CASE WHEN EXISTS (SELECT 1 FROM "Document" x WHERE x."type" = 'INVOICE' AND x."status" NOT IN ('DRAFT', 'CANCELLED') AND ${scopeSql(scope, "x")})
       THEN (${ISSUED}) ELSE d."type" = 'PROFORMA' END)`;
     const topProductsP = prisma.$queryRaw<Array<{ name: string; productId: string | null; quantity: Prisma.Decimal; revenue: Prisma.Decimal }>>`
       SELECT COALESCE(p.name, i.name) AS name, i."productId", SUM(i.quantity) AS quantity, SUM(i.total) AS revenue
@@ -103,7 +108,7 @@ dashboardRouter.get(
       SELECT
         (SELECT COUNT(*) FROM "Customer" WHERE "archivedAt" IS NULL) AS total,
         (SELECT COUNT(*) FROM "Customer" WHERE date_trunc('month', "createdAt" AT TIME ZONE ${TZ}) = date_trunc('month', NOW() AT TIME ZONE ${TZ})) AS "newMonth",
-        (SELECT COUNT(*) FROM (SELECT d."customerId" FROM "Document" d WHERE ${ISSUED} GROUP BY d."customerId" HAVING COUNT(*) > 1) r) AS returning,
+        (SELECT COUNT(*) FROM (SELECT d."customerId" FROM "Document" d WHERE ${ISSUED} AND ${DS} GROUP BY d."customerId" HAVING COUNT(*) > 1) r) AS returning,
         (SELECT COUNT(*) FROM "Customer" WHERE status IN ('LEAD','QUOTED') AND "archivedAt" IS NULL) AS leads`;
 
     const [[periods], [money], [paid], [counts], revenue, topCustomers, topProducts, topCategories, [customerStats]] = await Promise.all([
@@ -133,7 +138,8 @@ dashboardRouter.get(
         include: { customer: { select: { id: true, name: true, phone: true } }, document: { select: { id: true, number: true, type: true } } },
       }),
       prisma.activity.findMany({
-        where: { customerId: { not: null } },
+        // Outlet staff see activity on their outlets' documents (and customer notes without a document).
+        where: { customerId: { not: null }, ...(scope ? { OR: [{ documentId: null }, { document: { outletId: { in: scope } } }] } : {}) },
         orderBy: { createdAt: "desc" },
         take: 8,
         include: { user: { select: { id: true, name: true } }, customer: { select: { id: true, name: true } }, document: { select: { id: true, number: true, type: true } } },
@@ -142,7 +148,10 @@ dashboardRouter.get(
 
     const n = (v: bigint | number | undefined) => Number(v ?? 0);
     const proformas = n(counts?.proformas);
+    const outlets = scope ? await prisma.outlet.findMany({ where: { id: { in: scope } }, select: { id: true, name: true, code: true } }) : null;
     ok(res, {
+      // Labels say which figures these are: one outlet, some outlets, or the whole business.
+      scope: { consolidated: !scope, outlets },
       sales: {
         total: dstr(periods?.total),
         month: dstr(periods?.month),
