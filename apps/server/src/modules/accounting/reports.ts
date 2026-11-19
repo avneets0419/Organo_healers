@@ -420,7 +420,7 @@ export async function gstSummary(from: string, to: string, scope: OutletScope = 
       const sg = inter ? ZERO() : tax.minus(cg);
       const ig = inter ? tax : ZERO();
       addRate(out, dec(i.taxRate.toString()).toString(), taxable.times(k), cg.times(k), sg.times(k), ig.times(k));
-      const code = i.product?.hsnCode ?? (i.attributes as { hsnCode?: string } | null)?.hsnCode ?? "Not set";
+      const code = i.hsnCode ?? i.product?.hsnCode ?? (i.attributes as { hsnCode?: string } | null)?.hsnCode ?? "Not set";
       const h = hsn.get(code) ?? { hsn: code, quantity: ZERO(), taxable: ZERO(), tax: ZERO() };
       h.quantity = h.quantity.plus(dec(i.quantity.toString()).times(k));
       h.taxable = h.taxable.plus(taxable.times(k));
