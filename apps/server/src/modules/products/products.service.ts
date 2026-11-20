@@ -27,7 +27,8 @@ export function productSearchWhere(q: string | undefined): P.ProductWhereInput {
   } as P.ProductWhereInput;
 }
 
-export async function createProduct(data: ProductData, userId?: string) {
+/** `outletId`: where any opening stock is (resolved and access-checked by the route). */
+export async function createProduct(data: ProductData, userId?: string, outletId?: string) {
   const { openingStock, priceNote, ...rest } = data;
   return prisma.$transaction(async (tx) => {
     const p = await tx.product.create({
@@ -37,7 +38,8 @@ export async function createProduct(data: ProductData, userId?: string) {
       data: { productId: p.id, mrp: p.mrp, sellingPrice: p.sellingPrice, costPrice: p.costPrice, source: "MANUAL", note: priceNote ?? "Product created", userId },
     });
     if (openingStock && new Prisma.Decimal(openingStock).gt(0) && p.trackStock) {
-      await recordMovement(tx, { productId: p.id, type: "OPENING", quantity: openingStock, reason: "Opening stock", userId });
+      if (!outletId) throw ApiError.badRequest("Choose the outlet that holds the opening stock");
+      await recordMovement(tx, { productId: p.id, outletId, type: "OPENING", quantity: openingStock, reason: "Opening stock", userId });
     }
     await logActivity(tx, {
       type: "PRODUCT_CREATED",

@@ -6,6 +6,8 @@ import { z } from "zod";
 import { ApiError, created, handler, ok, pageMeta, param, parse } from "../../lib/http";
 import { Prisma, prisma } from "../../lib/prisma";
 import { serialize } from "../../lib/serialize";
+import { audit } from "../../lib/audit";
+import { canAccessOutlet, requestScope, resolveWriteOutlet, type OutletScope } from "../../lib/outlets";
 import { requirePermission } from "../../middleware/auth";
 import { createProduct, productSearchWhere, updateProduct } from "./products.service";
 
@@ -19,6 +21,34 @@ const productSelect = {
   category: { select: { id: true, name: true, slug: true } },
 } satisfies P.ProductSelect;
 
+/** Outlet filter for raw SQL on "OutletStock" s. */
+const stockScope = (scope: OutletScope) => (scope ? Prisma.sql`AND s."outletId" = ANY(${scope})` : Prisma.sql``);
+
+/**
+ * Stock as the caller sees it: the organisation total for "All outlets", the
+ * outlet's own quantity for one outlet. `outletStocks` lists each visible outlet.
+ */
+async function withScopedStock<T extends { id: string; stockQuantity: Prisma.Decimal; lowStockThreshold: Prisma.Decimal | null }>(rows: T[], scope: OutletScope) {
+  const stocks = rows.length
+    ? await prisma.outletStock.findMany({
+        where: { productId: { in: rows.map((r) => r.id) }, ...(scope ? { outletId: { in: scope } } : {}) },
+        select: { productId: true, outletId: true, quantity: true, lowStockThreshold: true, outlet: { select: { name: true, code: true, isActive: true } } },
+        orderBy: { outlet: { createdAt: "asc" } },
+      })
+    : [];
+  return rows.map((r) => {
+    const mine = stocks.filter((s) => s.productId === r.id);
+    const quantity = scope ? mine.reduce((t, s) => t.plus(s.quantity), new Prisma.Decimal(0)) : r.stockQuantity;
+    const threshold = scope && scope.length === 1 ? (mine[0]?.lowStockThreshold ?? r.lowStockThreshold) : r.lowStockThreshold;
+    return {
+      ...r,
+      stockQuantity: quantity,
+      lowStockThreshold: threshold,
+      outletStocks: mine.map((s) => ({ outletId: s.outletId, name: s.outlet.name, code: s.outlet.code, quantity: s.quantity.toString(), lowStockThreshold: (s.lowStockThreshold ?? r.lowStockThreshold)?.toString() ?? null })),
+    };
+  });
+}
+
 productsRouter.get(
   "/",
   handler(async (req, res) => {
@@ -29,36 +59,67 @@ productsRouter.get(
       ...(q.kind ? { kind: q.kind } : {}),
       ...(q.active === "all" ? {} : { active: q.active === "true" }),
     };
-    if (q.stock === "out") Object.assign(where, { trackStock: true, stockQuantity: { lte: 0 } });
-    let lowIds: string[] | undefined;
-    if (q.stock === "low") {
-      // Column-to-column comparison needs raw SQL.
-      const rows = await prisma.$queryRaw<Array<{ id: string }>>`
-        SELECT id FROM "Product" WHERE "trackStock" AND "lowStockThreshold" IS NOT NULL AND "stockQuantity" <= "lowStockThreshold"`;
-      lowIds = rows.map((r) => r.id);
-      Object.assign(where, { id: { in: lowIds } });
+    const scope = requestScope(req);
+    if (q.stock === "out") {
+      if (!scope) Object.assign(where, { trackStock: true, stockQuantity: { lte: 0 } });
+      else {
+        const rows = await prisma.$queryRaw<Array<{ id: string }>>`
+          SELECT p.id FROM "Product" p LEFT JOIN "OutletStock" s ON s."productId" = p.id ${stockScope(scope)}
+          WHERE p."trackStock" GROUP BY p.id HAVING COALESCE(SUM(s."quantity"), 0) <= 0`;
+        Object.assign(where, { id: { in: rows.map((r) => r.id) } });
+      }
     }
-    const orderBy: P.ProductOrderByWithRelationInput[] =
-      q.sort === "price" ? [{ sellingPrice: "asc" }] : q.sort === "stock" ? [{ stockQuantity: "asc" }] : q.sort === "updated" ? [{ updatedAt: "desc" }] : [{ name: "asc" }];
-    const [total, rows] = await Promise.all([
-      prisma.product.count({ where }),
-      prisma.product.findMany({ where, orderBy, skip: (q.page - 1) * q.pageSize, take: q.pageSize, select: productSelect }),
-    ]);
-    ok(res, serialize(rows), pageMeta(q.page, q.pageSize, total));
+    if (q.stock === "low") {
+      // Low at any outlet in view: that outlet's own threshold, else the product's.
+      const rows = await prisma.$queryRaw<Array<{ id: string }>>`
+        SELECT DISTINCT p.id FROM "Product" p JOIN "OutletStock" s ON s."productId" = p.id ${stockScope(scope)}
+        WHERE p."trackStock" AND COALESCE(s."lowStockThreshold", p."lowStockThreshold") IS NOT NULL AND s."quantity" <= COALESCE(s."lowStockThreshold", p."lowStockThreshold")`;
+      Object.assign(where, { id: { in: rows.map((r) => r.id) } });
+    }
+    const total = await prisma.product.count({ where });
+    let rows;
+    if (q.sort === "stock" && scope) {
+      // Sorting by an outlet's quantity: order the ids in SQL, then load that page.
+      const ids = (await prisma.product.findMany({ where, select: { id: true } })).map((r) => r.id);
+      const ordered = ids.length
+        ? await prisma.$queryRaw<Array<{ id: string }>>`
+            SELECT p.id FROM "Product" p LEFT JOIN "OutletStock" s ON s."productId" = p.id ${stockScope(scope)}
+            WHERE p.id = ANY(${ids}) GROUP BY p.id ORDER BY COALESCE(SUM(s."quantity"), 0) ASC, p."name" ASC
+            LIMIT ${q.pageSize} OFFSET ${(q.page - 1) * q.pageSize}`
+        : [];
+      const page = await prisma.product.findMany({ where: { id: { in: ordered.map((o) => o.id) } }, select: productSelect });
+      rows = ordered.map((o) => page.find((p) => p.id === o.id)!).filter(Boolean);
+    } else {
+      const orderBy: P.ProductOrderByWithRelationInput[] =
+        q.sort === "price" ? [{ sellingPrice: "asc" }] : q.sort === "stock" ? [{ stockQuantity: "asc" }] : q.sort === "updated" ? [{ updatedAt: "desc" }] : [{ name: "asc" }];
+      rows = await prisma.product.findMany({ where, orderBy, skip: (q.page - 1) * q.pageSize, take: q.pageSize, select: productSelect });
+    }
+    ok(res, serialize(await withScopedStock(rows, scope)), pageMeta(q.page, q.pageSize, total));
   }),
 );
 
 productsRouter.get(
   "/summary",
-  handler(async (_req, res) => {
-    const [total, active, out, low, value] = await Promise.all([
+  handler(async (req, res) => {
+    const scope = requestScope(req);
+    // Per product: quantity in view, and the threshold (an outlet's own, else the product's) when one outlet is in view.
+    const perProduct = Prisma.sql`
+      SELECT p.id, p."sellingPrice", p."costPrice",
+             COALESCE(SUM(s."quantity"), 0) AS qty,
+             BOOL_OR(s."quantity" > 0 AND COALESCE(s."lowStockThreshold", p."lowStockThreshold") IS NOT NULL AND s."quantity" <= COALESCE(s."lowStockThreshold", p."lowStockThreshold")) AS low
+      FROM "Product" p LEFT JOIN "OutletStock" s ON s."productId" = p.id ${stockScope(scope)}
+      WHERE p.active AND p."trackStock" GROUP BY p.id`;
+    const [total, active, agg] = await Promise.all([
       prisma.product.count(),
       prisma.product.count({ where: { active: true } }),
-      prisma.product.count({ where: { active: true, trackStock: true, stockQuantity: { lte: 0 } } }),
-      prisma.$queryRaw<Array<{ n: bigint }>>`SELECT COUNT(*)::bigint AS n FROM "Product" WHERE active AND "trackStock" AND "lowStockThreshold" IS NOT NULL AND "stockQuantity" <= "lowStockThreshold" AND "stockQuantity" > 0`,
-      prisma.$queryRaw<Array<{ retail: Prisma.Decimal | null; cost: Prisma.Decimal | null }>>`
-        SELECT SUM(GREATEST("stockQuantity",0) * "sellingPrice") AS retail, SUM(GREATEST("stockQuantity",0) * COALESCE("costPrice",0)) AS cost FROM "Product" WHERE active AND "trackStock"`,
+      prisma.$queryRaw<Array<{ out: bigint; low: bigint; retail: Prisma.Decimal | null; cost: Prisma.Decimal | null }>>`
+        SELECT COUNT(*) FILTER (WHERE x.qty <= 0)::bigint AS out, COUNT(*) FILTER (WHERE x.low)::bigint AS low,
+               SUM(GREATEST(x.qty, 0) * x."sellingPrice") AS retail, SUM(GREATEST(x.qty, 0) * COALESCE(x."costPrice", 0)) AS cost
+        FROM (${perProduct}) x`,
     ]);
+    const out = Number(agg[0]?.out ?? 0);
+    const low = [{ n: agg[0]?.low ?? 0n }];
+    const value = [{ retail: agg[0]?.retail ?? null, cost: agg[0]?.cost ?? null }];
     ok(res, {
       total,
       active,
@@ -74,18 +135,25 @@ productsRouter.get(
   "/:id",
   handler(async (req, res) => {
     const id = param(req, "id");
-    const p = await prisma.product.findUnique({ where: { id }, select: productSelect });
-    if (!p) throw ApiError.notFound("Product");
+    const p0 = await prisma.product.findUnique({ where: { id }, select: productSelect });
+    if (!p0) throw ApiError.notFound("Product");
+    const scope = requestScope(req);
+    const [p] = await withScopedStock([p0], scope);
     const [prices, movements, sales] = await Promise.all([
       prisma.productPrice.findMany({ where: { productId: id }, orderBy: { effectiveAt: "desc" }, take: 50, include: { user: { select: { name: true } } } }),
       prisma.inventoryMovement.findMany({
-        where: { productId: id },
+        where: { productId: id, ...(scope ? { outletId: { in: scope } } : {}) },
         orderBy: { createdAt: "desc" },
         take: 100,
-        include: { user: { select: { name: true } }, document: { select: { id: true, number: true, type: true } } },
+        include: {
+          user: { select: { name: true } },
+          document: { select: { id: true, number: true, type: true } },
+          outlet: { select: { id: true, name: true, code: true } },
+          transfer: { select: { id: true, number: true } },
+        },
       }),
       prisma.documentItem.aggregate({
-        where: { productId: id, document: { type: "INVOICE", status: { not: "CANCELLED" } } },
+        where: { productId: id, document: { type: "INVOICE", status: { not: "CANCELLED" }, ...(scope ? { outletId: { in: scope } } : {}) } },
         _sum: { quantity: true, total: true },
       }),
     ]);
@@ -101,7 +169,35 @@ productsRouter.get(
 productsRouter.post(
   "/",
   requirePermission("inventory:write"),
-  handler(async (req, res) => created(res, serialize(await createProduct(parse(productInput, req.body), req.user?.id)))),
+  handler(async (req, res) => {
+    const data = parse(productInput, req.body);
+    // Opening stock lands at the outlet you're working in.
+    const picked = typeof req.body?.outletId === "string" ? (req.body.outletId as string) : undefined;
+    const outlet = data.openingStock && Number(data.openingStock) > 0 ? await resolveWriteOutlet(req, picked) : null;
+    created(res, serialize(await createProduct(data, req.user?.id, outlet?.id)));
+  }),
+);
+
+/** An outlet's own low-stock level for a product (empty = use the product's). */
+productsRouter.patch(
+  "/:id/outlets/:outletId",
+  requirePermission("inventory:write"),
+  handler(async (req, res) => {
+    const productId = param(req, "id");
+    const outletId = param(req, "outletId");
+    if (!canAccessOutlet(req.user, outletId)) throw ApiError.notFound("Outlet");
+    const { lowStockThreshold } = parse(z.object({ lowStockThreshold: z.string().regex(/^\d+(\.\d{1,3})?$/).nullable() }), req.body);
+    const row = await prisma.$transaction(async (tx) => {
+      const r = await tx.outletStock.upsert({
+        where: { outletId_productId: { outletId, productId } },
+        create: { outletId, productId, lowStockThreshold },
+        update: { lowStockThreshold },
+      });
+      await audit(tx, { action: "stock.threshold_changed", entityType: "product", entityId: productId, outletId, after: { lowStockThreshold }, userId: req.user?.id });
+      return r;
+    });
+    ok(res, serialize(row));
+  }),
 );
 
 productsRouter.patch(
