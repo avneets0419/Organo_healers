@@ -21,6 +21,16 @@ const envSchema = z.object({
   PUPPETEER_EXECUTABLE_PATH: z.string().optional(),
   GROQ_API_KEY: optionalText,
   GROQ_MODEL: z.string().default("qwen/qwen3.8-27b"),
+  /**
+   * WhatsApp Business Platform (Cloud API) for automatic payment receipts. Business-initiated
+   * messages must use a template Meta has approved (see docs/payments/NOTIFICATIONS.md).
+   * Leave unset to keep WhatsApp manual (the app opens a prefilled chat instead).
+   */
+  WHATSAPP_ACCESS_TOKEN: optionalText,
+  WHATSAPP_PHONE_NUMBER_ID: optionalText,
+  WHATSAPP_PAYMENT_TEMPLATE: z.string().trim().min(1).default("payment_received"),
+  WHATSAPP_TEMPLATE_LANGUAGE: z.string().trim().min(2).default("en"),
+  WHATSAPP_API_VERSION: z.string().trim().regex(/^v\d+\.\d+$/).default("v21.0"),
   /** Number of proxies in front of the API. Vercel (rewrite) + Render = 2, so req.ip is the visitor. */
   TRUST_PROXY: z.coerce.number().int().min(0).max(5).default(1),
 });
@@ -37,6 +47,7 @@ export const env = parsed.data;
 export const isProd = env.NODE_ENV === "production";
 export const corsOrigins = env.CORS_ORIGINS.split(",").map((s) => s.trim()).filter(Boolean);
 export const emailConfigured = Boolean(env.BREVO_API_KEY && env.BREVO_SENDER_EMAIL);
+export const whatsappConfigured = Boolean(env.WHATSAPP_ACCESS_TOKEN && env.WHATSAPP_PHONE_NUMBER_ID);
 
 // Brevo has two kinds of key; only the API key (xkeysib-) works with its REST API.
 if (env.BREVO_API_KEY && !env.BREVO_API_KEY.startsWith("xkeysib-")) {
