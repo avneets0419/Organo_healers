@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { requestScope } from "../../lib/outlets";
 import type { ActivityType, Prisma as P } from "@prisma/client";
 import { ACTIVITY_TYPES, activityInput, paginationQuery } from "@organo/shared";
 import { z } from "zod";
@@ -23,7 +24,10 @@ activitiesRouter.get(
       }),
       req.query,
     );
+    const scope = requestScope(req);
     const where: P.ActivityWhereInput = {
+      // Outlet staff see activity on their outlets' documents, plus notes that aren't about a document.
+      ...(scope ? { OR: [{ documentId: null }, { document: { outletId: { in: scope } } }] } : {}),
       ...(q.customerId ? { customerId: q.customerId } : {}),
       ...(q.documentId ? { documentId: q.documentId } : {}),
       ...(q.entityType ? { entityType: q.entityType } : {}),

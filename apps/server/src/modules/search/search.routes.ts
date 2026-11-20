@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { requestScope, scopeWhere } from "../../lib/outlets";
 import { z } from "zod";
 import { handler, ok, parse } from "../../lib/http";
 import { prisma } from "../../lib/prisma";
@@ -21,6 +22,7 @@ searchRouter.get(
       }),
       prisma.document.findMany({
         where: {
+          ...scopeWhere(requestScope(req)),
           OR: [
             { number: { contains: q, mode: "insensitive" } },
             { customer: { name: { contains: q, mode: "insensitive" } } },

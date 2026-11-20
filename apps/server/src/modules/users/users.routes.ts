@@ -19,7 +19,14 @@ const select = {
   lastLoginAt: true,
   createdAt: true,
   role: { select: { id: true, key: true, name: true } },
+  outletAccess: true,
+  outletMemberships: { where: { isActive: true }, select: { id: true, role: true, outlet: { select: { id: true, name: true, code: true, isActive: true } } } },
 } as const;
+
+/** Only someone who sees every outlet can give that to someone else. */
+function assertCanGrant(req: { user?: { allOutlets: boolean } }, access: "ALL" | "ASSIGNED" | undefined) {
+  if (access === "ALL" && !req.user?.allOutlets) throw ApiError.forbidden("Only someone with access to every outlet can grant it");
+}
 
 /** Everyone can list users (for assigning follow-ups); only managers change them. */
 usersRouter.get(
@@ -37,8 +44,13 @@ usersRouter.post(
   requirePermission("users:manage"),
   handler(async (req, res) => {
     const data = parse(userInput.extend({ password: z.string().min(10, "At least 10 characters").max(200) }), req.body);
-    const { password, ...rest } = data;
-    const u = await prisma.user.create({ data: { ...rest, passwordHash: await bcrypt.hash(password, 12) }, select });
+    const { password, outletAccess, ...rest } = data;
+    assertCanGrant(req, outletAccess);
+    // Owners, admins and accountants see every outlet by default; everyone else only the outlets they're added to.
+    const role = await prisma.role.findUnique({ where: { id: rest.roleId }, select: { key: true } });
+    const access = outletAccess ?? (role && ["owner", "admin", "accountant"].includes(role.key) ? "ALL" : "ASSIGNED");
+    assertCanGrant(req, access);
+    const u = await prisma.user.create({ data: { ...rest, outletAccess: access, passwordHash: await bcrypt.hash(password, 12) }, select });
     await logActivity(prisma, { type: "SETTINGS_UPDATED", description: `User ${u.name} (${u.role.name}) added`, entityType: "user", entityId: u.id, userId: req.user?.id });
     created(res, serialize(u));
   }),
@@ -54,6 +66,8 @@ usersRouter.patch(
       throw ApiError.badRequest("You can't deactivate yourself or change your own role");
     }
     const { password, ...rest } = data;
+    assertCanGrant(req, data.outletAccess);
+    if (id === req.user?.id && data.outletAccess === "ASSIGNED") throw ApiError.badRequest("You can't narrow your own outlet access");
     const u = await prisma.user.update({
       where: { id },
       data: { ...rest, ...(password ? { passwordHash: await bcrypt.hash(password, 12) } : {}) },

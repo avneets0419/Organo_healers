@@ -35,6 +35,21 @@ authRouter.get(
   requireAuth,
   handler(async (req, res) => {
     const u = req.user!;
-    ok(res, { id: u.id, name: u.name, email: u.email, role: u.roleName, roleKey: u.roleKey, permissions: u.permissions });
+    // Outlets this person can switch between in the header: all active ones, or their own.
+    const outlets = await prisma.outlet.findMany({
+      where: { isActive: true, ...(u.allOutlets ? {} : { id: { in: u.outletIds } }) },
+      orderBy: { createdAt: "asc" },
+      select: { id: true, name: true, code: true, city: true },
+    });
+    ok(res, {
+      id: u.id,
+      name: u.name,
+      email: u.email,
+      role: u.roleName,
+      roleKey: u.roleKey,
+      permissions: u.permissions,
+      allOutlets: u.allOutlets,
+      outlets: outlets.map((o) => ({ ...o, role: u.managerOf.includes(o.id) ? "MANAGER" : u.outletIds.includes(o.id) ? "STAFF" : null })),
+    });
   }),
 );
