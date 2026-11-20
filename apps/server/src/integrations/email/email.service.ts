@@ -27,7 +27,7 @@ export interface EmailResult {
 export interface EmailService {
   readonly provider: string;
   readonly configured: boolean;
-  send(message: EmailMessage): Promise<EmailResult>;
+  send(message: EmailMessage, senderName?: string): Promise<EmailResult>;
 }
 
 export class EmailNotConfiguredError extends Error {
