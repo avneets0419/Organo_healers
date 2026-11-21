@@ -7,6 +7,7 @@ import { ensureAccountingSetupOnStart } from "./modules/accounting/chart";
 import { ensureOutletSetup } from "./modules/outlets/outlets.service";
 import { generateRecurringBills } from "./modules/purchases/bills.service";
 import { closeBrowser } from "./integrations/pdf/pdf.service";
+import { flushNotifications, startNotificationSweeper } from "./modules/notifications/payment-notifications";
 
 const app = createApp();
 const server = app.listen(env.PORT, () => {
@@ -27,10 +28,14 @@ async function runRecurring() {
   }
 }
 if (env.NODE_ENV !== "test") setInterval(() => void runRecurring(), 6 * 60 * 60 * 1000).unref();
+// Payment receipts: retries with backoff, and attempts a restart interrupted.
+if (env.NODE_ENV !== "test") startNotificationSweeper();
 
 async function shutdown(signal: string) {
   logger.info(`${signal} received, shutting down`);
   server.close();
+  // Let receipts already being sent finish (bounded), so they aren't left half-done.
+  await Promise.race([flushNotifications(), new Promise((r) => setTimeout(r, 8_000))]);
   await Promise.allSettled([prisma.$disconnect(), closeBrowser()]);
   process.exit(0);
 }
