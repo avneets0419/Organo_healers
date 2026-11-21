@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import bcrypt from "bcryptjs";
+import { ensureAccountingSetup } from "../../src/modules/accounting/chart";
 import { DEFAULT_MESSAGE_TEMPLATES, defaultLayout, documentInput, LAYOUT_PRESETS, allColumns, DEFAULT_SECTIONS } from "@organo/shared";
 import { prisma } from "../../src/lib/prisma";
 import { createDocument } from "../../src/modules/documents/documents.service";
@@ -95,7 +96,7 @@ async function seedUsers() {
   }
   const owner = await prisma.role.findUniqueOrThrow({ where: { key: "owner" } });
   await prisma.user.create({
-    data: { name: "Organo Admin", email, passwordHash: await bcrypt.hash(password, 12), roleId: owner.id },
+    data: { name: "Organo Admin", email, passwordHash: await bcrypt.hash(password, 12), roleId: owner.id, outletAccess: "ALL" },
   });
   console.log(`✓ admin user ${email} (password from SEED_ADMIN_PASSWORD)`);
 }
@@ -251,12 +252,35 @@ async function seedHistoricalDocuments() {
   }
 }
 
+/** A business always has at least one outlet; a fresh database gets "Main outlet" from the business address. */
+async function seedOutlet() {
+  if (await prisma.outlet.count()) return;
+  const b = await prisma.businessSettings.findUnique({ where: { id: "default" } });
+  await prisma.outlet.create({
+    data: {
+      code: "MAIN",
+      name: "Main outlet",
+      address: [b?.addressLine1, b?.addressLine2].filter(Boolean).join(", ") || null,
+      city: b?.city ?? null,
+      state: b?.state ?? null,
+      stateCode: b?.gstNumber && /^\d{2}/.test(b.gstNumber) ? b.gstNumber.slice(0, 2) : null,
+      pincode: b?.postalCode ?? null,
+      phone: b?.phone ?? null,
+      email: b?.email ?? null,
+    },
+  });
+  console.log("✓ main outlet");
+}
+
 async function main() {
   await seedSettings();
+  await seedOutlet();
   await seedUsers();
   await seedCatalog();
   await seedTemplates();
   await seedHistoricalDocuments();
+  await ensureAccountingSetup();
+  console.log("✓ chart of accounts, accounting roles");
 }
 
 main()
