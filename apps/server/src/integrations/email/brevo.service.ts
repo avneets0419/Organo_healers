@@ -49,3 +49,22 @@ export class BrevoEmailService implements EmailService {
 }
 
 export const emailService = new BrevoEmailService();
+
+/**
+ * Startup diagnostic: asks Brevo (read-only) whether the configured key is valid and
+ * logs the result with only the key's last 4 characters, so a stale or mistyped key
+ * on the host is obvious from the logs.
+ */
+export async function checkBrevoKey(log: { info: (o: object, m: string) => void; warn: (o: object, m: string) => void }) {
+  const key = env.BREVO_API_KEY;
+  if (!key) return;
+  const fingerprint = { keyEnding: `…${key.slice(-4)}`, keyLength: key.length, sender: env.BREVO_SENDER_EMAIL ?? null };
+  try {
+    const res = await fetch("https://api.brevo.com/v3/account", { headers: { "api-key": key, accept: "application/json" }, signal: AbortSignal.timeout(10_000) });
+    const data = (await res.json().catch(() => ({}))) as { message?: string };
+    if (res.ok) log.info(fingerprint, "Brevo key accepted");
+    else log.warn({ ...fingerprint, status: res.status, brevo: data.message }, "Brevo rejected the API key");
+  } catch (err) {
+    log.warn({ ...fingerprint, err: String(err) }, "Couldn't reach Brevo to check the API key");
+  }
+}

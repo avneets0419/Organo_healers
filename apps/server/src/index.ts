@@ -2,11 +2,13 @@ import { env } from "./config/env";
 import { createApp } from "./app";
 import { logger } from "./lib/logger";
 import { prisma } from "./lib/prisma";
+import { checkBrevoKey } from "./integrations/email/brevo.service";
 import { closeBrowser } from "./integrations/pdf/pdf.service";
 
 const app = createApp();
 const server = app.listen(env.PORT, () => {
   logger.info(`Organo Healers API listening on http://localhost:${env.PORT}`);
+  void checkBrevoKey(logger);
 });
 
 async function shutdown(signal: string) {

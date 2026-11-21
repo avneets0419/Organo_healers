@@ -123,6 +123,7 @@ export async function sendDocumentEmail(
     return { messageId: result.messageId };
   } catch (err) {
     const msg = err instanceof EmailProviderError ? err.message : "Email provider error";
+    logger.warn({ documentId: id, reason: msg }, "email not sent");
     await prisma.$transaction(async (tx) => {
       await tx.messageLog.create({
         data: { channel: "EMAIL", status: "FAILED", to: input.to, subject: input.subject, body: input.body, error: msg, documentId: id, customerId: doc.customerId, userId },
