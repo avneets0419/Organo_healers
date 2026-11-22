@@ -4,6 +4,8 @@
  * { success, data, meta } envelope.
  */
 
+import { selectedOutletHeader } from "./outlet";
+
 export class ApiClientError extends Error {
   constructor(
     message: string,
@@ -41,11 +43,15 @@ function buildUrl(path: string, query?: Query) {
 
 async function request<T>(method: string, path: string, body?: unknown, query?: Query): Promise<{ data: T; meta?: PageMeta }> {
   let res: Response;
+  const outlet = selectedOutletHeader();
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (outlet) headers["x-outlet-id"] = outlet;
   try {
     res = await fetch(buildUrl(path, query), {
       method,
       credentials: "same-origin",
-      headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+      headers,
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {

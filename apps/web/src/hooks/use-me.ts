@@ -10,6 +10,18 @@ export interface Me {
   role: string;
   roleKey: string;
   permissions: string[];
+  /** Sees every outlet (owner, admin, accountant) or only `outlets`. */
+  allOutlets: boolean;
+  /** Active outlets this person can switch between. */
+  outlets: MeOutlet[];
+}
+
+export interface MeOutlet {
+  id: string;
+  name: string;
+  code: string;
+  city: string | null;
+  role: "MANAGER" | "STAFF" | null;
 }
 
 export function useMe() {
