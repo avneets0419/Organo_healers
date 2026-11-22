@@ -242,12 +242,29 @@ export const moneyMovementInput = z
     notes: optionalText(1000),
     paidAt: accountingDate,
     allocations: z.array(paymentAllocationInput).max(200).default([]),
+    /** Send the customer a WhatsApp and email receipt after the payment is saved (money received only). */
+    notifyCustomer: z.boolean().default(true),
+    /**
+     * false: the amount must be fully allocated (the POS collection screen). Nothing
+     * is ever kept as an advance unless the person chose to (default true keeps the
+     * Payments page's "receive an advance" flow).
+     */
+    keepAdvance: z.boolean().default(true),
   })
   .refine((p) => !!p.customerId !== !!p.vendorId, "Choose either a customer or a vendor")
   .refine((p) => {
     const total = p.allocations.reduce((s, a) => s.plus(dec(a.amount)), new D(0));
     return total.lte(dec(p.amount));
-  }, "Allocations add up to more than the amount");
+  }, "Allocations add up to more than the amount")
+  .refine((p) => {
+    const total = p.allocations.reduce((s, a) => s.plus(dec(a.amount)), new D(0));
+    return p.keepAdvance || total.eq(dec(p.amount));
+  }, "The amounts for each invoice must add up to the amount received")
+  .refine((p) => {
+    // The same invoice twice in one payment would let each line pass the balance check alone.
+    const keys = p.allocations.map((a) => a.documentId ?? `bill:${a.purchaseBillId}`);
+    return new Set(keys).size === keys.length;
+  }, "An invoice appears twice in this payment");
 export type MoneyMovementInput = z.output<typeof moneyMovementInput>;
 
 export const moneyListQuery = z.object({
