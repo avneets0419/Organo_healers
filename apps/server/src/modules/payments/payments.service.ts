@@ -10,6 +10,7 @@ import { defaultAccountFor, issuedDocuments, istDate, syncPaymentPosting } from 
 import { syncCustomerStatus } from "../customers/customer-status";
 import { refreshPaymentStatus } from "../documents/documents.service";
 import { refreshBillStatus } from "../purchases/bills.service";
+import { notificationSelect, queuePaymentReceipt } from "../notifications/payment-notifications";
 
 /** Payments are stored at noon India time on their date, so the date never shifts with time zones. */
 export const paidAtFromDate = (date: string) => new Date(`${date}T12:00:00+05:30`);
@@ -21,11 +22,23 @@ export const paymentInclude = {
   recordedBy: { select: { name: true } },
   allocations: {
     include: {
-      document: { select: { id: true, number: true, type: true, grandTotal: true } },
+      document: { select: { id: true, number: true, type: true, grandTotal: true, balanceDue: true, status: true, outletId: true } },
       purchaseBill: { select: { id: true, number: true, vendorInvoiceNumber: true, grandTotal: true } },
     },
   },
+  notifications: { select: notificationSelect, orderBy: { channel: "asc" } },
 } satisfies Prisma.PaymentInclude;
+
+export interface RecordOptions {
+  /** Same key again (a retried or double-clicked submission) returns the first payment. */
+  idempotencyKey?: string | null;
+}
+
+/** The payment already recorded under this key, if any. */
+export async function paymentForKey(key: string | null | undefined, db: Tx | typeof prisma = prisma) {
+  if (!key) return null;
+  return db.payment.findUnique({ where: { idempotencyKey: key }, include: paymentInclude });
+}
 
 async function assertMoneyAccount(tx: Tx, accountId: string, outletId: string) {
   const a = await tx.account.findUnique({ where: { id: accountId } });
@@ -44,8 +57,24 @@ async function outletFor(tx: Tx, input: Pick<MoneyMovementInput, "outletId" | "a
   return (await defaultOutlet(tx)).id;
 }
 
+/**
+ * Row-locks the invoices and bills a payment is about to settle, until the
+ * transaction ends. Two cashiers paying the same invoice at once queue here, and
+ * the second one's balance check sees the first one's payment. Ids are locked in
+ * a fixed order so two multi-invoice payments can't deadlock each other.
+ */
+async function lockTargets(tx: Tx, allocations: Array<{ documentId?: string | null; purchaseBillId?: string | null }>) {
+  const docs = [...new Set(allocations.map((a) => a.documentId).filter((v): v is string => !!v))].sort();
+  const bills = [...new Set(allocations.map((a) => a.purchaseBillId).filter((v): v is string => !!v))].sort();
+  if (docs.length) await tx.$queryRaw`SELECT "id" FROM "Document" WHERE "id" = ANY(${docs}) ORDER BY "id" FOR UPDATE`;
+  if (bills.length) await tx.$queryRaw`SELECT "id" FROM "PurchaseBill" WHERE "id" = ANY(${bills}) ORDER BY "id" FOR UPDATE`;
+}
+
 /** Checks each allocation targets an open document of this party and doesn't exceed its balance. */
 async function validateAllocations(tx: Tx, input: Pick<MoneyMovementInput, "direction" | "customerId" | "vendorId" | "allocations">, excludePaymentId?: string) {
+  const keys = input.allocations.map((a) => a.documentId ?? `bill:${a.purchaseBillId}`);
+  if (new Set(keys).size !== keys.length) throw ApiError.badRequest("An invoice appears twice in this payment");
+  await lockTargets(tx, input.allocations);
   for (const a of input.allocations) {
     if (!!a.documentId === !!a.purchaseBillId) throw ApiError.badRequest("Each allocation is to one invoice or one bill");
     if (a.documentId) {
@@ -77,7 +106,7 @@ async function refreshTargets(tx: Tx, allocations: Array<{ documentId: string | 
 }
 
 /** Receipt from a customer, payment to a vendor, or a refund either way. */
-export async function recordMoney(input: MoneyMovementInput, userId?: string | null, tx0?: Tx) {
+export async function recordMoney(input: MoneyMovementInput, userId?: string | null, tx0?: Tx, opts: RecordOptions = {}) {
   const run = async (tx: Tx) => {
     const outletId = await outletFor(tx, input);
     await assertMoneyAccount(tx, input.accountId, outletId);
@@ -99,6 +128,7 @@ export async function recordMoney(input: MoneyMovementInput, userId?: string | n
         notes: input.notes,
         paidAt: paidAtFromDate(input.paidAt),
         recordedById: userId ?? null,
+        idempotencyKey: opts.idempotencyKey ?? null,
         // Older screens read the single invoice from documentId.
         documentId: input.allocations.length === 1 && input.allocations[0]!.documentId ? input.allocations[0]!.documentId : null,
         allocations: { create: input.allocations.map((a) => ({ documentId: a.documentId ?? null, purchaseBillId: a.purchaseBillId ?? null, amount: a.amount })) },
@@ -124,6 +154,8 @@ export async function recordMoney(input: MoneyMovementInput, userId?: string | n
       });
       await syncCustomerStatus(tx, input.customerId);
     }
+    // Receipt rows commit (or roll back) with the payment; they are sent after the commit.
+    if (input.direction === "RECEIVED" && input.customerId && input.notifyCustomer !== false) await queuePaymentReceipt(tx, payment.id);
     await audit(tx, {
       action: "payment.recorded",
       entityType: "payment",
@@ -140,8 +172,9 @@ export async function recordMoney(input: MoneyMovementInput, userId?: string | n
 /** The older "record payment on this invoice" flow: a receipt fully allocated to one invoice. */
 export async function recordInvoicePayment(
   documentId: string,
-  data: { amount: string; method: string; reference?: string | null; notes?: string | null; paidAt: Date; accountId?: string | null },
+  data: { amount: string; method: string; reference?: string | null; notes?: string | null; paidAt: Date; accountId?: string | null; notifyCustomer?: boolean },
   userId?: string | null,
+  opts: RecordOptions = {},
 ) {
   return prisma.$transaction(
     async (tx) => {
@@ -165,9 +198,12 @@ export async function recordInvoicePayment(
           notes: data.notes ?? null,
           paidAt: istDate(data.paidAt),
           allocations: [{ documentId, purchaseBillId: null, amount: data.amount }],
+          notifyCustomer: data.notifyCustomer ?? true,
+          keepAdvance: false,
         },
         userId,
         tx,
+        opts,
       );
       await tx.payment.update({ where: { id: p.id }, data: { documentId } });
       return p;
@@ -179,6 +215,8 @@ export async function recordInvoicePayment(
 /** Allocates an advance (unallocated part of a payment) to open invoices or bills. No journal change. */
 export async function allocatePayment(id: string, allocations: MoneyMovementInput["allocations"], userId?: string | null) {
   return prisma.$transaction(async (tx) => {
+    // Two people applying the same advance at once: the second waits and sees what's left.
+    await tx.$queryRaw`SELECT "id" FROM "Payment" WHERE "id" = ${id} FOR UPDATE`;
     const p = await tx.payment.findUnique({ where: { id }, include: { allocations: true } });
     if (!p) throw ApiError.notFound("Payment");
     if (p.voidedAt) throw ApiError.conflict("This payment was voided");
@@ -200,6 +238,8 @@ export async function voidPayment(id: string, reason: string, userId?: string | 
       if (!pay) throw ApiError.notFound("Payment");
       if (pay.voidedAt) throw ApiError.conflict("Payment already voided");
       const v = await tx.payment.update({ where: { id }, data: { voidedAt: new Date(), notes: [pay.notes, `Voided: ${reason}`].filter(Boolean).join("\n") } });
+      // A receipt not yet sent is dropped; one already sent stays as it was (no reversal message).
+      await tx.paymentNotification.updateMany({ where: { paymentId: id, status: { in: ["PENDING", "FAILED"] } }, data: { status: "SKIPPED", errorMessage: "Payment voided before the receipt was sent", nextAttemptAt: null } });
       await refreshTargets(tx, pay.allocations, userId);
       await syncPaymentPosting(tx, id, userId);
       if (pay.customerId) {
@@ -225,19 +265,41 @@ export async function voidPayment(id: string, reason: string, userId?: string | 
 
 /** What a party owes or is owed, document by document, plus unallocated advances. */
 /** Open invoices/bills and unused advances of one party, within the outlets the caller may see. */
-export async function openItems(party: { customerId?: string; vendorId?: string }, scope: OutletScope = null) {
+export async function openItems(party: { customerId?: string; vendorId?: string; excludeDocumentId?: string }, scope: OutletScope = null) {
   const inScope = scope ? { outletId: { in: scope } } : {};
   if (party.customerId) {
     const [docs, advances] = await Promise.all([
       prisma.document.findMany({
-        where: { customerId: party.customerId, ...inScope, type: { in: ["INVOICE", "DEBIT_NOTE"] }, ...issuedDocuments(["PAID"]), balanceDue: { gt: 0 } },
-        orderBy: { issueDate: "asc" },
-        select: { id: true, number: true, type: true, issueDate: true, dueDate: true, grandTotal: true, balanceDue: true, status: true },
+        // Issued invoices and debit notes only: proformas and quotations are not receivables,
+        // and an unfinalised draft isn't owed yet. The invoice being billed now is left out.
+        where: {
+          customerId: party.customerId,
+          ...inScope,
+          type: { in: ["INVOICE", "DEBIT_NOTE"] },
+          ...issuedDocuments(["PAID"]),
+          balanceDue: { gt: 0 },
+          ...(party.excludeDocumentId ? { id: { not: party.excludeDocumentId } } : {}),
+        },
+        orderBy: [{ issueDate: "asc" }, { number: "asc" }],
+        select: { id: true, number: true, type: true, issueDate: true, dueDate: true, grandTotal: true, amountPaid: true, creditedTotal: true, balanceDue: true, status: true, outletId: true, outlet: { select: { name: true } } },
       }),
       unallocated({ customerId: party.customerId }, scope),
     ]);
     return {
-      items: docs.map((d) => ({ kind: "document" as const, id: d.id, number: d.number, date: istDate(d.issueDate), dueDate: d.dueDate ? istDate(d.dueDate) : null, total: d.grandTotal.toString(), balance: d.balanceDue.toString(), status: d.status })),
+      items: docs.map((d) => ({
+        kind: "document" as const,
+        id: d.id,
+        number: d.number,
+        date: istDate(d.issueDate),
+        dueDate: d.dueDate ? istDate(d.dueDate) : null,
+        total: d.grandTotal.toString(),
+        paid: d.amountPaid.toString(),
+        credited: d.creditedTotal.toString(),
+        balance: d.balanceDue.toString(),
+        status: d.status,
+        outletId: d.outletId,
+        outletName: d.outlet.name,
+      })),
       advances,
     };
   }
