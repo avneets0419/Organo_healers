@@ -1,5 +1,5 @@
 import { Prisma, type VoucherType } from "@prisma/client";
-import { D, dec, isInterState, money, splitGst, stateCodeFromGstin } from "@organo/shared";
+import { D, dec, formatINR, isInterState, money, splitGst, stateCodeFromGstin } from "@organo/shared";
 import { prisma as prismaClient, type prisma, type Tx } from "../../lib/prisma";
 import { systemAccountId } from "./chart";
 import { activeEntryForSource, amendSourceEntry, fromDbDate, postForSource, reverseEntryInTx, type EngineEntry, type EngineLine } from "./engine";
@@ -175,11 +175,20 @@ export async function syncDocumentPosting(tx: Tx, documentId: string, userId?: s
 // ─── Payments and receipts ───────────────────────────────────────────────────
 
 export async function syncPaymentPosting(tx: Tx, paymentId: string, userId?: string | null) {
-  const p = await tx.payment.findUnique({ where: { id: paymentId } });
+  const p = await tx.payment.findUnique({
+    where: { id: paymentId },
+    include: { allocations: { select: { amount: true, document: { select: { number: true } }, purchaseBill: { select: { number: true } } }, orderBy: { createdAt: "asc" } } },
+  });
   if (!p) return;
   const start = await booksFrom(tx);
   const date = istDate(p.paidAt);
   const source = { sourceType: "payment", sourceId: p.id };
+  // The ledger shows one credit for the whole payment (never once per invoice), with where it went.
+  const against = p.allocations
+    .map((a) => ({ n: a.document?.number ?? a.purchaseBill?.number, amount: a.amount.toString() }))
+    .filter((a) => !!a.n)
+    .map((a) => `${a.n} ${formatINR(a.amount)}`)
+    .join(" · ");
   if (p.voidedAt || !p.accountId || !inBooks(date, start)) {
     await reconcile(tx, source, null, p.voidedAt ? "Payment voided" : "Payment no longer in the books", userId);
     return;
@@ -197,7 +206,7 @@ export async function syncPaymentPosting(tx: Tx, paymentId: string, userId?: str
       voucherType: p.direction === "RECEIVED" ? "RECEIPT" : "PAYMENT",
       date,
       outletId: p.outletId,
-      narration: p.notes?.split("\n")[0] ?? null,
+      narration: p.notes?.split("\n")[0] || (against ? `Against ${against}` : null),
       reference: p.reference ?? p.number,
       lines: L.build(),
     },
