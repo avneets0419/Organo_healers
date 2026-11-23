@@ -5,7 +5,15 @@ import { dec, DOCUMENT_TYPE_LABEL, formatINR, isValidIndianMobile } from "@organ
 import { api, ApiClientError } from "@/lib/api";
 import { toast } from "@/lib/toast";
 import type { DocumentDetail } from "@/lib/types";
+import { writeOutlet } from "@/components/common/outlet-field";
 import { itemCount, toDocumentInput, usePos } from "./pos-store";
+
+let needsOutletChoice = false;
+/** Set by the POS screen: several outlets and "All outlets" in view. */
+export const setNeedsOutletChoice = (v: boolean) => {
+  needsOutletChoice = v;
+};
+const needsOutlet = () => needsOutletChoice;
 
 export class DraftValidationError extends Error {}
 
@@ -62,7 +70,9 @@ export function useSaveDocument() {
       if (problem) throw new DraftValidationError(problem);
       const customerId = await ensureCustomer();
       const d = usePos.getState();
-      const input = toDocumentInput(d, customerId);
+      const outletId = writeOutlet(d.outletId);
+      if (!d.documentId && needsOutlet() && !outletId) throw new DraftValidationError("Choose the outlet this sale is at");
+      const input = toDocumentInput({ ...d, outletId }, customerId);
       return d.documentId ? api.put<DocumentDetail>(`/documents/${d.documentId}`, input) : api.post<DocumentDetail>("/documents", input);
     },
     onSuccess: (doc) => {

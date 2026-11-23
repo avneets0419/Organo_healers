@@ -38,7 +38,9 @@ import { GroupCard } from "./group-card";
 import { ProductCatalog } from "./product-catalog";
 import { calcDraft, itemCount, toRenderable, usePos } from "./pos-store";
 import { TotalsPanel } from "./totals-panel";
-import { useSaveDocument } from "./use-save-document";
+import { setNeedsOutletChoice, useSaveDocument } from "./use-save-document";
+import { OutletField, useNeedsOutletChoice } from "@/components/common/outlet-field";
+import { useOutlet } from "@/hooks/use-outlet";
 
 type View = "edit" | "preview" | "split";
 type MobileTab = "catalog" | "cart" | "preview";
@@ -68,12 +70,16 @@ export function PosScreen() {
       discountValue: s.discountValue,
       issueDate: s.issueDate,
       publicToken: s.publicToken,
+      outletId: s.outletId,
     })),
   );
   const { reset, setType, addGroup, applyDefaults, loadDocument, set } = usePos(
     useShallow((s) => ({ reset: s.reset, setType: s.setType, addGroup: s.addGroup, applyDefaults: s.applyDefaults, loadDocument: s.loadDocument, set: s.set })),
   );
   const save = useSaveDocument();
+  const { multi: multiOutlet } = useOutlet();
+  const needsOutlet = useNeedsOutletChoice();
+  useEffect(() => setNeedsOutletChoice(needsOutlet), [needsOutlet]);
 
   // zustand persist rehydrates the draft from localStorage after mount.
   const hydrated = useSyncExternalStore(
@@ -296,7 +302,8 @@ export function PosScreen() {
         <span className="truncate text-sm font-semibold tabular">{draft.number ?? `New ${DOCUMENT_TYPE_LABEL[draft.type].toLowerCase()}`}</span>
         {draft.documentId && <StatusBadge status={draft.status} />}
       </div>
-      <label className="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground">
+      {!draft.documentId && <OutletField value={draft.outletId} onChange={(id) => set({ outletId: id })} className="ml-auto" />}
+      <label className={cn("flex items-center gap-1.5 text-xs text-muted-foreground", draft.documentId || !multiOutlet ? "ml-auto" : "")}>
         Date
         <Input type="date" size="sm" nativeInput value={draft.issueDate} onChange={(e) => e.target.value && set({ issueDate: e.target.value })} className="w-36 tabular" />
       </label>

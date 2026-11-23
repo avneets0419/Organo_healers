@@ -65,6 +65,8 @@ export interface DraftCustomer {
 
 export interface Draft {
   documentId: string | null;
+  /** Outlet picked for a new document when "All outlets" is in view. */
+  outletId: string | null;
   number: string | null;
   status: DocumentStatus;
   publicToken: string | null;
@@ -108,6 +110,7 @@ export function emptyDraft(type: DocumentType = "PROFORMA"): Draft {
   const g = newGroup();
   return {
     documentId: null,
+    outletId: null,
     number: null,
     status: "DRAFT",
     publicToken: null,
@@ -391,6 +394,7 @@ export const usePos = create<PosState>()(
           const safe = groups.length ? groups : [newGroup()];
           set({
             documentId: d.id,
+            outletId: d.outlet?.id ?? null,
             number: d.number,
             status: d.status,
             publicToken: d.publicToken,
@@ -562,6 +566,8 @@ export function toDocumentInput(d: Draft, customerId: string): DocumentInput {
   return {
     type: d.type,
     customerId,
+    // Only for a new document; a saved one stays at its outlet.
+    ...(d.documentId ? {} : { outletId: d.outletId }),
     title: clean(d.title),
     issueDate: new Date(`${d.issueDate}T12:00:00+05:30`),
     groups: d.groups
