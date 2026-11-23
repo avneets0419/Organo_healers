@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { settingsInput } from "@organo/shared";
-import { emailConfigured } from "../../config/env";
+import { emailConfigured, env, whatsappConfigured } from "../../config/env";
 import { handler, ok, parse } from "../../lib/http";
 import { serialize } from "../../lib/serialize";
 import { requirePermission } from "../../middleware/auth";
@@ -18,7 +18,7 @@ settingsRouter.get(
     ok(res, {
       ...(serialize(s) as object),
       defaultLayout: settingsLayout(s),
-      integrations: { email: { provider: "brevo", configured: emailConfigured } },
+      integrations: { email: { provider: "brevo", configured: emailConfigured }, whatsapp: { provider: "whatsapp-cloud", configured: whatsappConfigured, template: env.WHATSAPP_PAYMENT_TEMPLATE } },
     });
   }),
 );
