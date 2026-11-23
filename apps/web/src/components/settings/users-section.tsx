@@ -1,7 +1,8 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { KeyRound, MoreHorizontal, Plus, Power, ShieldCheck } from "lucide-react";
+import { KeyRound, MoreHorizontal, Plus, Power, ShieldCheck, Store } from "lucide-react";
+import { OUTLET_ACCESS_LABEL, OUTLET_ROLE_LABEL, type OutletAccess, type OutletRole } from "@organo/shared";
 import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -14,6 +15,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { useCan, useMe } from "@/hooks/use-me";
 import { api } from "@/lib/api";
 import { fmtRelative } from "@/lib/format";
+import { useOutlets } from "@/lib/outlets";
 import { toast } from "@/lib/toast";
 import { SettingsSection } from "./settings-ui";
 
@@ -25,6 +27,8 @@ interface UserRow {
   active: boolean;
   lastLoginAt: string | null;
   role: { id: string; key: string; name: string };
+  outletAccess: OutletAccess;
+  outletMemberships: Array<{ id: string; role: OutletRole; outlet: { id: string; name: string; code: string; isActive: boolean } }>;
 }
 interface Role {
   id: string;
@@ -47,6 +51,23 @@ const PERMISSION_LABEL: Record<string, string> = {
   "reports:read": "View reports",
   "settings:write": "Change settings",
   "users:manage": "Manage users",
+  "outlets:manage": "Manage outlets and their teams",
+  "transfers:write": "Send and receive stock transfers",
+  "transfers:approve": "Approve stock transfers",
+  "accounting:read": "View the books",
+  "accounting:write": "Write journals",
+  "accounting:post": "Post to the books",
+  "accounting:reverse": "Reverse entries",
+  "accounting:settings": "Accounting settings",
+  "vendors:read": "View vendors",
+  "vendors:write": "Edit vendors",
+  "purchases:read": "View purchases",
+  "purchases:write": "Record purchases and expenses",
+  "purchases:approve": "Approve bills",
+  "banking:read": "View bank & cash",
+  "banking:write": "Edit bank & cash accounts",
+  "banking:reconcile": "Reconcile statements",
+  "ocr:upload": "Scan invoices",
 };
 
 export function UsersSection() {
@@ -59,7 +80,7 @@ export function UsersSection() {
   const [resetFor, setResetFor] = useState<UserRow | null>(null);
 
   const update = useMutation({
-    mutationFn: ({ id, ...body }: { id: string; roleId?: string; active?: boolean; password?: string }) => api.patch(`/users/${id}`, body),
+    mutationFn: ({ id, ...body }: { id: string; roleId?: string; active?: boolean; password?: string; outletAccess?: OutletAccess }) => api.patch(`/users/${id}`, body),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["users"] });
       qc.invalidateQueries({ queryKey: ["roles"] });
@@ -91,6 +112,7 @@ export function UsersSection() {
                 <TableRow>
                   <TableHead className="pl-5">Person</TableHead>
                   <TableHead>Role</TableHead>
+                  <TableHead className="hidden md:table-cell">Outlets</TableHead>
                   <TableHead className="hidden sm:table-cell">Last sign-in</TableHead>
                   <TableHead className="w-10 pr-5">
                     <span className="sr-only">Actions</span>
@@ -114,6 +136,17 @@ export function UsersSection() {
                         </Badge>
                       )}
                     </TableCell>
+                    <TableCell className="hidden text-sm md:table-cell">
+                      {u.outletAccess === "ALL" || u.role.key === "owner" ? (
+                        <span>All outlets</span>
+                      ) : u.outletMemberships.length ? (
+                        <span className="text-muted-foreground">
+                          {u.outletMemberships.map((m) => `${m.outlet.name}${m.role === "MANAGER" ? " (manager)" : ""}`).join(", ")}
+                        </span>
+                      ) : (
+                        <span className="text-warning-foreground">No outlet yet</span>
+                      )}
+                    </TableCell>
                     <TableCell className="hidden text-muted-foreground sm:table-cell">{u.lastLoginAt ? fmtRelative(u.lastLoginAt) : "Never"}</TableCell>
                     <TableCell className="pr-5">
                       {canManage && (
@@ -134,6 +167,20 @@ export function UsersSection() {
                                 ))}
                               </MenuSubPopup>
                             </MenuSub>
+                            {me?.allOutlets && u.role.key !== "owner" && (
+                              <MenuSub>
+                                <MenuSubTrigger disabled={u.id === me?.id}>
+                                  <Store /> Outlet access
+                                </MenuSubTrigger>
+                                <MenuSubPopup>
+                                  {(["ALL", "ASSIGNED"] as const).map((a) => (
+                                    <MenuItem key={a} disabled={u.outletAccess === a} onClick={() => update.mutate({ id: u.id, outletAccess: a })}>
+                                      {OUTLET_ACCESS_LABEL[a]}
+                                    </MenuItem>
+                                  ))}
+                                </MenuSubPopup>
+                              </MenuSub>
+                            )}
                             <MenuItem onClick={() => setResetFor(u)}>
                               <KeyRound /> Set new password
                             </MenuItem>
@@ -184,8 +231,17 @@ function AddUserDialog({ open, onOpenChange, roles }: { open: boolean; onOpenCha
   const [email, setEmail] = useState("");
   const [roleId, setRoleId] = useState("");
   const [password, setPassword] = useState("");
+  const { data: me } = useMe();
+  const outlets = useOutlets();
+  const [outletId, setOutletId] = useState("");
+  const [outletRole, setOutletRole] = useState<OutletRole>("STAFF");
   const create = useMutation({
-    mutationFn: () => api.post("/users", { name, email, roleId, password }),
+    mutationFn: async () => {
+      const u = await api.post<{ id: string }>("/users", { name, email, roleId: role, password });
+      // Place them at an outlet straight away so they can start working there.
+      if (outletId) await api.post(`/outlets/${outletId}/members`, { userId: u.id, role: outletRole });
+      return u;
+    },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["users"] });
       qc.invalidateQueries({ queryKey: ["roles"] });
@@ -194,9 +250,12 @@ function AddUserDialog({ open, onOpenChange, roles }: { open: boolean; onOpenCha
       setName("");
       setEmail("");
       setPassword("");
+      setOutletId("");
+      qc.invalidateQueries({ queryKey: ["outlets"] });
     },
     onError: (e) => toast.error(e),
   });
+  const activeOutlets = (outlets.data ?? []).filter((o) => o.isActive);
   const role = roleId || roles.find((r) => r.key === "sales")?.id || roles[0]?.id || "";
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -229,6 +288,38 @@ function AddUserDialog({ open, onOpenChange, roles }: { open: boolean; onOpenCha
               </SelectPopup>
             </Select>
           </label>
+          {activeOutlets.length > 0 && (
+            <div className="grid grid-cols-[1fr_7rem] gap-3">
+              <label className="grid gap-1.5 text-sm font-medium">
+                Works at
+                <Select value={outletId} onValueChange={(v) => setOutletId((v as string) ?? "")}>
+                  <SelectTrigger>
+                    <SelectValue>{(v: string) => activeOutlets.find((o) => o.id === v)?.name ?? (["owner", "admin", "accountant"].includes(roles.find((r) => r.id === role)?.key ?? "") && me?.allOutlets ? "All outlets" : "Choose an outlet")}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {activeOutlets.map((o) => (
+                      <SelectItem key={o.id} value={o.id}>
+                        {o.name}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </label>
+              <label className="grid gap-1.5 text-sm font-medium">
+                As
+                <Select value={outletRole} onValueChange={(v) => setOutletRole(v as OutletRole)} disabled={!outletId}>
+                  <SelectTrigger>
+                    <SelectValue>{(v: string) => OUTLET_ROLE_LABEL[v as OutletRole]}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    <SelectItem value="MANAGER">Manager</SelectItem>
+                    <SelectItem value="STAFF">Staff</SelectItem>
+                  </SelectPopup>
+                </Select>
+              </label>
+              <p className="col-span-2 -mt-1 text-xs font-normal text-muted-foreground">Owners, admins and accountants see every outlet. Everyone else sees only the outlets they&apos;re added to.</p>
+            </div>
+          )}
           <label className="grid gap-1.5 text-sm font-medium">
             Password
             <Input type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />

@@ -18,6 +18,7 @@ const BUSINESS_KEYS = [
   "legalName",
   "tagline",
   "gstNumber",
+  "pan",
   "addressLine1",
   "addressLine2",
   "city",
@@ -48,7 +49,8 @@ export function BusinessSection() {
               <TextField label="Business name" value={v.businessName} onChange={(x) => f.set("businessName", x)} error={e("businessName")} />
               <TextField label="Legal name" value={v.legalName} onChange={(x) => f.set("legalName", x)} />
               <TextField label="Subtitle" value={v.tagline} onChange={(x) => f.set("tagline", x)} hint="Shown under the name when there's no logo" />
-              <TextField label="GSTIN" value={v.gstNumber} onChange={(x) => f.set("gstNumber", x.toUpperCase())} error={e("gstNumber")} className="font-mono" />
+              <TextField label="GSTIN" value={v.gstNumber} onChange={(x) => f.set("gstNumber", x.toUpperCase())} error={e("gstNumber")} className="font-mono" hint="One GSTIN for every outlet" />
+              <TextField label="PAN" value={v.pan} onChange={(x) => f.set("pan", x.toUpperCase())} error={e("pan")} className="font-mono" />
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
               <TextField label="Address line 1" value={v.addressLine1} onChange={(x) => f.set("addressLine1", x)} />
