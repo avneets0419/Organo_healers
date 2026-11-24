@@ -41,10 +41,10 @@ function buildUrl(path: string, query?: Query) {
   return url.pathname + url.search;
 }
 
-async function request<T>(method: string, path: string, body?: unknown, query?: Query): Promise<{ data: T; meta?: PageMeta }> {
+async function request<T>(method: string, path: string, body?: unknown, query?: Query, extraHeaders?: Record<string, string>): Promise<{ data: T; meta?: PageMeta }> {
   let res: Response;
   const outlet = selectedOutletHeader();
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = { ...extraHeaders };
   if (body !== undefined) headers["Content-Type"] = "application/json";
   if (outlet) headers["x-outlet-id"] = outlet;
   try {
@@ -85,7 +85,8 @@ export const api = {
     const r = await request<T[]>("GET", path, undefined, query);
     return { data: r.data, meta: (r.meta ?? { page: 1, pageSize: r.data.length, total: r.data.length, pageCount: 1 }) as M };
   },
-  post: async <T>(path: string, body?: unknown) => (await request<T>("POST", path, body ?? {})).data,
+  post: async <T>(path: string, body?: unknown, opts?: { idempotencyKey?: string }) =>
+    (await request<T>("POST", path, body ?? {}, undefined, opts?.idempotencyKey ? { "Idempotency-Key": opts.idempotencyKey } : undefined)).data,
   patch: async <T>(path: string, body?: unknown) => (await request<T>("PATCH", path, body ?? {})).data,
   put: async <T>(path: string, body?: unknown) => (await request<T>("PUT", path, body ?? {})).data,
   del: async <T>(path: string) => (await request<T>("DELETE", path)).data,
