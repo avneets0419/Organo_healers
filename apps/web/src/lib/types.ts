@@ -57,6 +57,7 @@ export interface CustomerLite {
   phone: string | null;
   email: string | null;
   gstin: string | null;
+  stateCode?: string | null;
   billingAddress: string | null;
   shippingAddress: string | null;
   status: CustomerStatus;
@@ -75,6 +76,7 @@ export interface DocumentGroup {
     sku: string | null;
     description: string | null;
     unit: string | null;
+    hsnCode?: string | null;
     kind: ProductKind | null;
     attributes: Record<string, string | number | boolean | null>;
     quantity: string;
@@ -219,7 +221,9 @@ export interface Settings {
   emailSenderName: string | null;
   emailReplyTo: string | null;
   salespersonName: string | null;
-  integrations: { email: { provider: string; configured: boolean } };
+  notifyPaymentEmail: boolean;
+  notifyPaymentWhatsapp: boolean;
+  integrations: { email: { provider: string; configured: boolean }; whatsapp?: { provider: string; configured: boolean; template: string } };
 }
 
 export interface FollowUp {

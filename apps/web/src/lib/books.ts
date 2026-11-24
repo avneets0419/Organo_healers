@@ -143,8 +143,13 @@ export interface OpenItem {
   date: string;
   dueDate: string | null;
   total: string;
+  /** Customer invoices: paid so far and credit notes against it. */
+  paid?: string;
+  credited?: string;
   balance: string;
   status: string;
+  outletId?: string;
+  outletName?: string;
 }
 
 export interface OpenItems {
@@ -169,7 +174,7 @@ export interface MoneyRow {
   allocations: Array<{
     id: string;
     amount: string;
-    document: { id: string; number: string; type: string } | null;
+    document: { id: string; number: string; type: string; grandTotal?: string; balanceDue?: string; status?: string } | null;
     purchaseBill: { id: string; number: string; vendorInvoiceNumber: string | null } | null;
   }>;
 }
