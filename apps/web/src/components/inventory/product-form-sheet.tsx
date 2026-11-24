@@ -2,6 +2,7 @@
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Wand2 } from "lucide-react";
+import { OutletField, useNeedsOutletChoice, writeOutlet } from "@/components/common/outlet-field";
 import { useState } from "react";
 import { dec, PRODUCT_KIND_LABEL, PRODUCT_KINDS, suggestRateFromMrp, type ProductKind } from "@organo/shared";
 import { Button } from "@/components/ui/button";
@@ -133,6 +134,9 @@ function ProductForm({ onOpenChange, product }: Props) {
   const qc = useQueryClient();
   const { data: categories } = useCategories();
   const [f, setF] = useState<FormState>(() => stateFrom(product));
+  // Opening stock lands at one outlet: the one in view, or the one picked here.
+  const [outletPick, setOutletPick] = useState<string | null>(null);
+  const needsOutlet = useNeedsOutletChoice();
   const [skuTouched, setSkuTouched] = useState(!!product);
   const [errors, setErrors] = useState<Record<string, string[]>>({});
   const editing = !!product;
@@ -161,7 +165,7 @@ function ProductForm({ onOpenChange, product }: Props) {
         attributes,
         active: f.active,
         priceNote: f.priceNote || null,
-        ...(!editing && f.openingStock ? { openingStock: f.openingStock } : {}),
+        ...(!editing && f.openingStock ? { openingStock: f.openingStock, ...(writeOutlet(outletPick) ? { outletId: writeOutlet(outletPick) } : {}) } : {}),
       };
       return editing ? api.patch<Product>(`/products/${product!.id}`, body) : api.post<Product>("/products", body);
     },
@@ -320,6 +324,7 @@ function ProductForm({ onOpenChange, product }: Props) {
                   <label className="grid gap-1.5 text-sm font-medium">
                     Opening stock
                     <Input nativeInput inputMode="decimal" value={f.openingStock} onChange={(e) => /^\d*\.?\d{0,3}$/.test(e.target.value) && set("openingStock", e.target.value)} className="tabular" />
+                    {f.openingStock && Number(f.openingStock) > 0 && <OutletField value={outletPick} onChange={setOutletPick} label="At" className="w-full" invalid={needsOutlet && !outletPick} />}
                   </label>
                 )}
                 <label className="grid gap-1.5 text-sm font-medium">

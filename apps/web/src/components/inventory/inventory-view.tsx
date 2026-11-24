@@ -1,8 +1,9 @@
 "use client";
 
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, Download, Eye, History, MoreHorizontal, PackagePlus, PencilLine, Plus, Power, Search, SlidersHorizontal, Trash2, Upload } from "lucide-react";
+import { Copy, Download, Eye, History, MoreHorizontal, PackagePlus, PencilLine, Plus, Power, Repeat, Search, SlidersHorizontal, Trash2, Upload } from "lucide-react";
 import Link from "next/link";
+import { useOutlet } from "@/hooks/use-outlet";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { dec, formatINR, formatQty, MOVEMENT_TYPE_LABEL, PRODUCT_KIND_LABEL, PRODUCT_KINDS, type ProductKind } from "@organo/shared";
@@ -44,12 +45,23 @@ type StockFilter = "all" | "low" | "out";
 
 export function InventoryView() {
   const [tab, setTab] = useState("products");
+  const { multi, current } = useOutlet();
   const summary = useQuery({ queryKey: ["inventory-summary"], queryFn: () => api.get<Summary>("/products/summary") });
   const s = summary.data;
 
   return (
     <PageBody>
-      <PageHeader title="Inventory" description="Catalog, stock levels and every stock movement." />
+      <PageHeader
+        title="Inventory"
+        description={multi ? (current ? `Stock at ${current.name}. The catalog is shared by every outlet.` : "Stock across all outlets, added up. Pick an outlet in the header to see one.") : "Catalog, stock levels and every stock movement."}
+        actions={
+          multi ? (
+            <Button size="sm" variant="outline" render={<Link href="/inventory/transfers" />}>
+              <Repeat /> Stock transfers
+            </Button>
+          ) : null
+        }
+      />
       <div className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Tile label="Active products" value={s ? String(s.active) : null} hint={s ? `${s.total - s.active} inactive` : undefined} />
         <Tile label="Out of stock" value={s ? String(s.outOfStock) : null} hint="Tracked items at 0 or below" tone={s && s.outOfStock ? "warn" : undefined} />
@@ -57,7 +69,7 @@ export function InventoryView() {
         <Tile label="Stock value" value={s ? formatINR(s.stockValueRetail) : null} hint={s ? `${formatINR(s.stockValueCost)} at cost` : undefined} />
       </div>
       <Tabs value={tab} onValueChange={(v) => setTab(v as string)} className="mt-6">
-        <TabsList variant="underline" className="w-full justify-start *:data-[slot=tabs-tab]:grow-0 *:data-[slot=tabs-tab]:px-3 border-b">
+        <TabsList variant="underline" className="w-full justify-start overflow-x-auto *:data-[slot=tabs-tab]:grow-0 *:data-[slot=tabs-tab]:px-3 border-b">
           <TabsTab value="products">Products</TabsTab>
           <TabsTab value="movements">Stock movements</TabsTab>
           <TabsTab value="categories">Categories</TabsTab>
@@ -87,6 +99,7 @@ function Tile({ label, value, hint, tone }: { label: string; value: string | nul
 }
 
 function ProductsTab() {
+  const { multi, current } = useOutlet();
   const router = useRouter();
   const qc = useQueryClient();
   const { data: categories } = useCategories();
@@ -311,9 +324,17 @@ function ProductsTab() {
                       <TableCell className="hidden text-right text-muted-foreground tabular xl:table-cell">{p.costPrice ? formatINR(p.costPrice) : "-"}</TableCell>
                       <TableCell className="text-right tabular">
                         {p.trackStock ? (
-                          <span className={cn(st.lte(0) ? "text-muted-foreground" : low ? "font-medium text-warning-foreground" : "")}>
-                            {formatQty(st)} <span className="text-xs text-muted-foreground">{p.unit}</span>
-                          </span>
+                          <>
+                            <span className={cn(st.lte(0) ? "text-muted-foreground" : low ? "font-medium text-warning-foreground" : "")}>
+                              {formatQty(st)} <span className="text-xs text-muted-foreground">{p.unit}</span>
+                            </span>
+                            {/* All outlets: where the stock is. */}
+                            {multi && !current && (p.outletStocks?.length ?? 0) > 0 && (
+                              <span className="block text-[11px] font-normal text-muted-foreground">
+                                {p.outletStocks!.map((o) => `${o.code} ${formatQty(dec(o.quantity))}`).join(" · ")}
+                              </span>
+                            )}
+                          </>
                         ) : (
                           <span className="text-xs text-muted-foreground">Not tracked</span>
                         )}
@@ -424,6 +445,7 @@ function MovementsTab() {
 }
 
 export function MovementTable({ rows, showProduct }: { rows: Movement[]; showProduct?: boolean }) {
+  const { multi } = useOutlet();
   return (
     <div className="overflow-hidden rounded-xl border">
       <Table>
@@ -433,7 +455,7 @@ export function MovementTable({ rows, showProduct }: { rows: Movement[]; showPro
             {showProduct && <TableHead>Product</TableHead>}
             <TableHead>Type</TableHead>
             <TableHead className="text-right">Change</TableHead>
-            <TableHead className="text-right">Balance</TableHead>
+            <TableHead className="text-right">{multi ? "Outlet balance" : "Balance"}</TableHead>
             <TableHead className="hidden md:table-cell">Reason</TableHead>
             <TableHead className="hidden lg:table-cell">By</TableHead>
           </TableRow>
@@ -451,14 +473,21 @@ export function MovementTable({ rows, showProduct }: { rows: Movement[]; showPro
                     </Link>
                   </TableCell>
                 )}
-                <TableCell>{MOVEMENT_TYPE_LABEL[m.type]}</TableCell>
+                <TableCell>
+                  {MOVEMENT_TYPE_LABEL[m.type]}
+                  {multi && m.outlet && <span className="block text-xs text-muted-foreground">{m.outlet.name}</span>}
+                </TableCell>
                 <TableCell className={cn("text-right font-medium tabular", q.gt(0) ? "text-success-foreground" : "text-destructive-foreground")}>
                   {q.gt(0) ? "+" : ""}
                   {formatQty(q)}
                 </TableCell>
                 <TableCell className="text-right tabular">{formatQty(m.balanceAfter)}</TableCell>
                 <TableCell className="hidden max-w-64 truncate text-muted-foreground md:table-cell">
-                  {m.document ? (
+                  {m.transfer ? (
+                    <Link className="tabular hover:underline" href={`/inventory/transfers/${m.transfer.id}`}>
+                      {m.reason ?? m.transfer.number}
+                    </Link>
+                  ) : m.document ? (
                     <Link className="tabular hover:underline" href={`/invoices/${m.document.id}`}>
                       {m.reason ?? m.document.number}
                     </Link>

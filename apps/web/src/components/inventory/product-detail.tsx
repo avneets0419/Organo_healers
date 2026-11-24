@@ -1,6 +1,6 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, PackagePlus, PencilLine } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
@@ -9,10 +9,15 @@ import { ErrorState } from "@/components/common/error-state";
 import { SectionCard } from "@/components/common/section-card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
+import { useCan } from "@/hooks/use-me";
+import { useOutlet } from "@/hooks/use-outlet";
 import { usePageTitle } from "@/hooks/use-page-title";
+import { toast } from "@/lib/toast";
+import { cn } from "@/lib/utils";
 import { api } from "@/lib/api";
 import { fmtDate } from "@/lib/format";
 import type { Movement, Product } from "@/lib/types";
@@ -54,6 +59,7 @@ const ATTR_LABELS: Record<string, string> = {
 export function ProductDetailView({ id }: { id: string }) {
   const { data: p, isLoading, error, refetch } = useQuery({ queryKey: ["product", id], queryFn: () => api.get<ProductDetail>(`/products/${id}`) });
   usePageTitle(p?.name);
+  const { multi, current } = useOutlet();
   const [editOpen, setEditOpen] = useState(false);
   const [adjustOpen, setAdjustOpen] = useState(false);
 
@@ -105,7 +111,7 @@ export function ProductDetailView({ id }: { id: string }) {
         <Stat label="MRP" value={p.mrp ? formatINR(p.mrp) : "-"} hint={p.mrp && dec(p.mrp).gt(p.sellingPrice) ? `${dec(p.mrp).minus(p.sellingPrice).div(p.mrp).mul(100).toDecimalPlaces(0).toString()}% off MRP` : undefined} />
         <Stat label="Cost" value={p.costPrice ? formatINR(p.costPrice) : "-"} hint={margin !== null ? `${margin}% margin` : undefined} />
         <Stat label="GST" value={`${formatQty(p.taxRate)}%`} hint={p.hsnCode ? `HSN ${p.hsnCode}` : undefined} />
-        <Stat label="In stock" value={p.trackStock ? `${formatQty(p.stockQuantity)} ${p.unit}` : "Not tracked"} hint={p.lowStockThreshold ? `Alert at ${formatQty(p.lowStockThreshold)}` : undefined} />
+        <Stat label={multi ? (current ? `In stock at ${current.code}` : "In stock, all outlets") : "In stock"} value={p.trackStock ? `${formatQty(p.stockQuantity)} ${p.unit}` : "Not tracked"} hint={p.lowStockThreshold ? `Alert at ${formatQty(p.lowStockThreshold)}` : undefined} />
         <Stat label="Sold (invoiced)" value={`${formatQty(p.sales.quantity)} ${p.unit}`} hint={formatINR(p.sales.revenue)} />
       </div>
 
@@ -154,6 +160,8 @@ export function ProductDetailView({ id }: { id: string }) {
             </div>
           </TabsPanel>
         </Tabs>
+        <div className="grid content-start gap-4">
+        {multi && p.trackStock && <OutletStockCard productId={p.id} unit={p.unit} rows={p.outletStocks ?? []} />}
         <SectionCard title="Details">
           {attrs.length === 0 && !p.description ? (
             <p className="text-sm text-muted-foreground">No extra details.</p>
@@ -169,6 +177,7 @@ export function ProductDetailView({ id }: { id: string }) {
           )}
           {p.description && <p className="mt-3 border-t pt-3 text-sm text-muted-foreground">{p.description}</p>}
         </SectionCard>
+        </div>
       </div>
 
       <ProductFormSheet open={editOpen} onOpenChange={setEditOpen} product={p} />
@@ -184,5 +193,71 @@ function Stat({ label, value, hint }: { label: string; value: string; hint?: str
       <div className="mt-1 text-lg font-semibold">{value}</div>
       {hint && <div className="text-xs text-muted-foreground">{hint}</div>}
     </div>
+  );
+}
+
+/** Each outlet's own stock and low-stock level (empty = the product's level). */
+function OutletStockCard({ productId, unit, rows }: { productId: string; unit: string; rows: NonNullable<Product["outletStocks"]> }) {
+  const qc = useQueryClient();
+  const canWrite = useCan("inventory:write");
+  const [editing, setEditing] = useState<string | null>(null);
+  const [value, setValue] = useState("");
+  const save = useMutation({
+    mutationFn: (outletId: string) => api.patch(`/products/${productId}/outlets/${outletId}`, { lowStockThreshold: value.trim() || null }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["product", productId] });
+      qc.invalidateQueries({ queryKey: ["products"] });
+      qc.invalidateQueries({ queryKey: ["inventory-summary"] });
+      setEditing(null);
+      toast.success("Low-stock level saved");
+    },
+    onError: (e) => toast.error(e),
+  });
+  return (
+    <SectionCard title="Stock by outlet">
+      {rows.length === 0 ? (
+        <p className="text-sm text-muted-foreground">No outlet has held this product yet.</p>
+      ) : (
+        <ul className="grid gap-2 text-sm">
+          {rows.map((r) => {
+            const low = r.lowStockThreshold !== null && dec(r.quantity).lte(r.lowStockThreshold);
+            return (
+              <li key={r.outletId} className="grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-1">
+                <span className="truncate">{r.name}</span>
+                <span className={cn("text-right font-medium tabular", low && "text-warning-foreground")}>
+                  {formatQty(r.quantity)} {unit}
+                </span>
+                {editing === r.outletId ? (
+                  <span className="col-span-2 flex items-center gap-2">
+                    <Input size="sm" nativeInput inputMode="decimal" value={value} onChange={(e) => /^\d*\.?\d{0,3}$/.test(e.target.value) && setValue(e.target.value)} placeholder="Alert at" className="w-24 tabular" autoFocus aria-label={`Low-stock level at ${r.name}`} />
+                    <Button size="xs" loading={save.isPending} onClick={() => save.mutate(r.outletId)}>
+                      Save
+                    </Button>
+                    <Button size="xs" variant="ghost" onClick={() => setEditing(null)}>
+                      Cancel
+                    </Button>
+                  </span>
+                ) : (
+                  <span className="col-span-2 text-xs text-muted-foreground">
+                    {r.lowStockThreshold ? `Alert at ${formatQty(r.lowStockThreshold)}` : "No low-stock alert"}
+                    {canWrite && (
+                      <button
+                        className="ml-2 underline underline-offset-2 hover:text-foreground"
+                        onClick={() => {
+                          setEditing(r.outletId);
+                          setValue(r.lowStockThreshold ?? "");
+                        }}
+                      >
+                        Change
+                      </button>
+                    )}
+                  </span>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </SectionCard>
   );
 }
