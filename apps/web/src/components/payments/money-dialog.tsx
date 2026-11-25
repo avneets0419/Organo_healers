@@ -6,6 +6,7 @@ import { D, dec, formatINR, PAYMENT_METHOD_LABEL, PAYMENT_METHODS, type PaymentM
 import { CustomerPicker, VendorPicker, type CustomerOption, type VendorOption } from "@/components/accounting/pickers";
 import { MoneyAccountSelect } from "@/components/accounting/money-account-select";
 import { OutletField, useNeedsOutletChoice, writeOutlet } from "@/components/common/outlet-field";
+import { CheckCircle2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogClose, DialogDescription, DialogFooter, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "@/components/ui/dialog";
@@ -17,6 +18,7 @@ import { api, errorMessage } from "@/lib/api";
 import { defaultMoneyAccount, useMoneyAccounts, type MoneyRow, type OpenItems } from "@/lib/books";
 import { fmtDate, isoDay } from "@/lib/format";
 import { toast } from "@/lib/toast";
+import { ReceiptStatus } from "./receipt-status";
 
 export interface MoneyDialogProps {
   open: boolean;
@@ -54,6 +56,10 @@ function MoneyForm({ direction, customer: c0, vendor: v0, preselect, amount: a0,
   const [reference, setReference] = useState("");
   const [notes, setNotes] = useState("");
   const [alloc, setAlloc] = useState<Record<string, string>>({});
+  // One key per form: a double click or a retried request records the payment once.
+  const [idempotencyKey] = useState(() => crypto.randomUUID());
+  const [notify, setNotify] = useState(true);
+  const [recorded, setRecorded] = useState<MoneyRow | null>(null);
   const [touchedAlloc, setTouchedAlloc] = useState(false);
 
   const party = direction === "RECEIVED" ? customer : vendor;
@@ -121,15 +127,40 @@ function MoneyForm({ direction, customer: c0, vendor: v0, preselect, amount: a0,
         allocations: Object.entries(allocations)
           .filter(([, v]) => dec(v || "0").gt(0))
           .map(([id, v]) => (direction === "RECEIVED" ? { documentId: id, amount: v } : { purchaseBillId: id, amount: v })),
-      }),
+        notifyCustomer: direction === "RECEIVED" && notify,
+      }, { idempotencyKey }),
     onSuccess: (p) => {
       for (const k of [["payments"], ["accounting"], ["banking"], ["purchases"], ["documents"], ["vendors"], ["vendor"], ["customer"], ["customers"], ["dashboard"]]) qc.invalidateQueries({ queryKey: k });
       toast.success(`${direction === "RECEIVED" ? "Receipt" : "Payment"} ${p.number} recorded`, advance.gt(0) ? `${formatINR(advance.toFixed(2))} kept as advance` : undefined);
       onDone?.(p);
-      onOpenChange(false);
+      if (direction === "RECEIVED" && notify) setRecorded(p);
+      else onOpenChange(false);
     },
     onError: (e) => toast.error("Not recorded", errorMessage(e)),
   });
+
+  if (recorded) {
+    return (
+      <>
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <CheckCircle2 className="size-5 text-success-foreground" /> Receipt {recorded.number} recorded
+          </DialogTitle>
+          <DialogDescription>
+            {formatINR(recorded.amount)} from {recorded.customer?.name}
+            {advance.gt(0) ? `, ${formatINR(advance.toFixed(2))} kept as advance` : ""}.
+          </DialogDescription>
+        </DialogHeader>
+        <DialogPanel className="grid gap-2">
+          <div className="text-sm font-medium">Receipt to the customer</div>
+          <ReceiptStatus paymentId={recorded.id} />
+        </DialogPanel>
+        <DialogFooter>
+          <DialogClose render={<Button />}>Done</DialogClose>
+        </DialogFooter>
+      </>
+    );
+  }
 
   return (
     <>
@@ -260,6 +291,15 @@ function MoneyForm({ direction, customer: c0, vendor: v0, preselect, amount: a0,
           Note
           <Input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional" />
         </label>
+        {direction === "RECEIVED" && (
+          <label className="flex items-start gap-2 text-sm">
+            <Checkbox checked={notify} onCheckedChange={(v) => setNotify(!!v)} className="mt-0.5" />
+            <span>
+              Send the customer a receipt on WhatsApp and email
+              <span className="block text-xs text-muted-foreground">One receipt listing each invoice this payment settles. Untick for internal or test entries.</span>
+            </span>
+          </label>
+        )}
       </DialogPanel>
       <DialogFooter>
         <DialogClose render={<Button variant="ghost" />}>Cancel</DialogClose>
