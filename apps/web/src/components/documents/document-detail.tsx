@@ -426,7 +426,7 @@ export function DocumentDetailView({ id }: { id: string }) {
           <DebitNoteDialog doc={doc} open={noteOpen === "debit"} onOpenChange={(o) => setNoteOpen(o ? "debit" : null)} />
         </>
       )}
-      {receivable && <RecordPaymentDialog key={doc.balanceDue} outletId={doc.outlet.id} documentId={doc.id} number={doc.number} balanceDue={doc.balanceDue} open={payOpen} onOpenChange={setPayOpen} />}
+      {receivable && <RecordPaymentDialog outletId={doc.outlet.id} documentId={doc.id} number={doc.number} balanceDue={doc.balanceDue} open={payOpen} onOpenChange={setPayOpen} />}
       <VoidPaymentDialog payment={voiding} onClose={() => setVoiding(null)} pending={voidPayment.isPending} onConfirm={(reason) => voiding && voidPayment.mutate({ paymentId: voiding.id, reason })} />
       <FollowUpDialog
         open={followOpen}

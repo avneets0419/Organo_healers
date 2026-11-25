@@ -3,7 +3,10 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { dec, formatINR, PAYMENT_METHOD_LABEL, PAYMENT_METHODS, type PaymentMethod } from "@organo/shared";
+import { CheckCircle2 } from "lucide-react";
+import { ReceiptStatus } from "@/components/payments/receipt-status";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogClose, DialogDescription, DialogFooter, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -15,14 +18,7 @@ import { accountsForOutlet, defaultMoneyAccount, useMoneyAccounts } from "@/lib/
 import { isoDay } from "@/lib/format";
 import { toast } from "@/lib/toast";
 
-export function RecordPaymentDialog({
-  documentId,
-  number,
-  balanceDue,
-  outletId,
-  open,
-  onOpenChange,
-}: {
+interface Props {
   documentId: string;
   number: string;
   balanceDue: string;
@@ -30,8 +26,23 @@ export function RecordPaymentDialog({
   outletId?: string;
   open: boolean;
   onOpenChange: (v: boolean) => void;
-}) {
+}
+
+export function RecordPaymentDialog(props: Props) {
+  return (
+    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
+      {/* Mounted per opening: a fresh form and a fresh idempotency key each time. */}
+      <DialogPopup className="max-w-md">{props.open && <PaymentForm {...props} />}</DialogPopup>
+    </Dialog>
+  );
+}
+
+function PaymentForm({ documentId, number, balanceDue, outletId, onOpenChange }: Props) {
   const qc = useQueryClient();
+  // One key per form: a double click or a retried request can't record the payment twice.
+  const [idempotencyKey] = useState(() => crypto.randomUUID());
+  const [notify, setNotify] = useState(true);
+  const [recorded, setRecorded] = useState<{ id: string; amount: string; left: string } | null>(null);
   const full = dec(balanceDue).toString();
   const half = dec(balanceDue).div(2).toDecimalPlaces(0).toString();
   const [preset, setPreset] = useState<"full" | "half" | "custom">("full");
@@ -50,25 +61,53 @@ export function RecordPaymentDialog({
   const valid = !!amount && dec(amount).gt(0) && dec(amount).lte(balanceDue);
   const m = useMutation({
     mutationFn: () =>
-      api.post(`/payments/documents/${documentId}`, {
-        amount,
-        method,
-        reference: reference || null,
-        notes: notes || null,
-        ...(account ? { accountId: account } : {}),
-        paidAt: new Date(`${paidAt}T12:00:00+05:30`),
-      }),
-    onSuccess: () => {
+      api.post<{ id: string }>(
+        `/payments/documents/${documentId}`,
+        {
+          amount,
+          method,
+          reference: reference || null,
+          notes: notes || null,
+          ...(account ? { accountId: account } : {}),
+          paidAt: new Date(`${paidAt}T12:00:00+05:30`),
+          notifyCustomer: notify,
+        },
+        { idempotencyKey },
+      ),
+    onSuccess: (p) => {
       for (const k of [["document", documentId], ["documents"], ["customers"], ["customer"], ["dashboard"], ["activities"], ["banking"], ["accounting"], ["payments"]]) qc.invalidateQueries({ queryKey: k });
       toast.success(`${formatINR(amount)} recorded on ${number}`);
-      onOpenChange(false);
+      // Frozen now: the invoice refetches behind the dialog and its balance changes.
+      if (notify) setRecorded({ id: p.id, amount, left: dec(balanceDue).minus(amount).toFixed(2) });
+      else onOpenChange(false);
     },
     onError: (e) => toast.error(e),
   });
 
+  if (recorded) {
+    return (
+      <>
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <CheckCircle2 className="size-5 text-success-foreground" /> Payment recorded
+          </DialogTitle>
+          <DialogDescription>
+            {formatINR(recorded.amount)} on {number}. {dec(recorded.left).lte(0) ? "The invoice is now fully paid." : `${formatINR(recorded.left)} is still due.`}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogPanel className="grid gap-2">
+          <div className="text-sm font-medium">Receipt to the customer</div>
+          <ReceiptStatus paymentId={recorded.id} />
+        </DialogPanel>
+        <DialogFooter>
+          <DialogClose render={<Button />}>Done</DialogClose>
+        </DialogFooter>
+      </>
+    );
+  }
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogPopup className="max-w-md">
+      <>
         <DialogHeader>
           <DialogTitle>Record payment</DialogTitle>
           <DialogDescription>
@@ -155,6 +194,13 @@ export function RecordPaymentDialog({
             Notes
             <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
           </label>
+          <label className="flex items-start gap-2 text-sm">
+            <Checkbox checked={notify} onCheckedChange={(v) => setNotify(!!v)} className="mt-0.5" />
+            <span>
+              Send the customer a receipt on WhatsApp and email
+              <span className="block text-xs text-muted-foreground">Sent after the payment is saved. Untick for internal or test entries.</span>
+            </span>
+          </label>
         </DialogPanel>
         <DialogFooter>
           <DialogClose render={<Button variant="ghost" />}>Cancel</DialogClose>
@@ -162,7 +208,6 @@ export function RecordPaymentDialog({
             Record {valid ? formatINR(amount) : "payment"}
           </Button>
         </DialogFooter>
-      </DialogPopup>
-    </Dialog>
+      </>
   );
 }
