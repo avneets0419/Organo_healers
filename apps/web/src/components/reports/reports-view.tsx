@@ -21,6 +21,7 @@ import {
 } from "@organo/shared";
 import { ErrorState } from "@/components/common/error-state";
 import { PageBody, PageHeader } from "@/components/common/page-header";
+import { ScopeNote } from "@/components/common/scope-note";
 import { CustomerStatusBadge, StatusBadge } from "@/components/documents/status-badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -153,7 +154,7 @@ export function ReportsView() {
     <PageBody>
       <PageHeader
         title="Reports"
-        description="Calculated live from the database."
+        description={<>Calculated live from the database. <ScopeNote className="ml-1 align-middle" /></>}
         actions={
           <Button variant="outline" disabled={!data?.rows.length} onClick={exportCsv}>
             <Download /> Export CSV

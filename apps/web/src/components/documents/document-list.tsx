@@ -15,6 +15,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/in
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useOutlet } from "@/hooks/use-outlet";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useDebounce } from "@/hooks/use-debounce";
 import { api, type PageMeta } from "@/lib/api";
@@ -34,6 +35,9 @@ export function DocumentList({ type }: { type: DocumentType }) {
   const [page, setPage] = useState(1);
   const dq = useDebounce(q.trim(), 250);
   const isInvoice = type === "INVOICE";
+  // Across several outlets, say where each sale happened.
+  const { multi, consolidated } = useOutlet();
+  const showOutlet = multi && consolidated;
   const label = isInvoice ? "Invoices" : "Proformas";
   const { convert, duplicate } = useDocumentActions();
 
@@ -173,6 +177,7 @@ export function DocumentList({ type }: { type: DocumentType }) {
                     <TableCell className="max-w-56">
                       <div className="truncate">{d.customer.name}</div>
                       {d.title && <div className="truncate text-xs text-muted-foreground">{d.title}</div>}
+                      {showOutlet && d.outlet && <div className="truncate text-xs text-muted-foreground">{d.outlet.name}</div>}
                     </TableCell>
                     <TableCell className="hidden text-muted-foreground tabular md:table-cell">{fmtDate(d.issueDate)}</TableCell>
                     <TableCell className="hidden text-muted-foreground tabular lg:table-cell">{fmtDate(isInvoice ? d.dueDate : d.validUntil) || "-"}</TableCell>

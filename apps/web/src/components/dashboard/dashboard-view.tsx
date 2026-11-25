@@ -8,6 +8,8 @@ import { dec, formatINR, formatINRCompact, formatPhone, FOLLOWUP_CHANNEL_LABEL, 
 import { ActivityTimeline } from "@/components/common/activity-timeline";
 import { ErrorState } from "@/components/common/error-state";
 import { PageBody, PageHeader } from "@/components/common/page-header";
+import { ScopeNote } from "@/components/common/scope-note";
+import { OutletComparison } from "./outlet-comparison";
 import { SectionCard } from "@/components/common/section-card";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -61,7 +63,11 @@ export function DashboardView() {
     <PageBody>
       <PageHeader
         title={`${greeting()}${me ? `, ${me.name.split(" ")[0]}` : ""}`}
-        description="Sales, money owed and follow-ups across the studio."
+        description={
+          <>
+            Sales, money owed and follow-ups. <ScopeNote className="ml-1 align-middle" />
+          </>
+        }
         actions={
           <>
             <Button variant="outline" render={<Link href="/followups" />}>
@@ -83,6 +89,7 @@ export function DashboardView() {
       ) : (
         <div className={cn("mt-6 grid gap-4 transition-opacity", isFetching && "opacity-90")}>
           <KpiRow data={data} />
+          <OutletComparison />
 
           <div className="grid gap-4 xl:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]">
             <SectionCard title="Revenue, last 12 months" description="Quoted in proformas, invoiced, and payments collected">
