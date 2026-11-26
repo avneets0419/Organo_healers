@@ -226,6 +226,54 @@ export function DocumentsSection() {
 const PAY_KEYS = ["upiId", "upiPhone", "bankName", "accountName", "accountNumber", "ifsc", "paymentInstructions"] as const;
 
 export function PaymentSection() {
+  return (
+    <div className="grid gap-4">
+      <PaymentDetailsSection />
+      <ReceiptsSection />
+    </div>
+  );
+}
+
+const RECEIPT_KEYS = ["notifyPaymentWhatsapp", "notifyPaymentEmail"] as const;
+
+/** Automatic WhatsApp and email receipts when a customer payment is recorded. */
+function ReceiptsSection() {
+  const f = useSettingsForm(RECEIPT_KEYS);
+  const v = f.values;
+  const wa = f.settings?.integrations.whatsapp;
+  const email = f.settings?.integrations.email;
+  return (
+    <SettingsSection
+      title="Payment receipts"
+      description="After a customer payment is saved, the customer gets a receipt with the amount, mode, date and what is still due. A failed receipt never affects the payment."
+      loading={f.isLoading}
+      footer={<SaveBar dirty={f.dirty} saving={f.save.isPending} onSave={() => f.save.mutate()} onReset={f.reset} />}
+    >
+      {v && (
+        <div className="grid gap-4">
+          <SwitchField
+            label="WhatsApp receipt"
+            hint={
+              wa?.configured
+                ? `Sent automatically with the approved template "${wa.template}".`
+                : "The WhatsApp Business API isn't set up, so the app offers a prefilled chat to send it yourself. See docs/payments/NOTIFICATIONS.md."
+            }
+            checked={v.notifyPaymentWhatsapp}
+            onChange={(x) => f.set("notifyPaymentWhatsapp", x)}
+          />
+          <SwitchField
+            label="Email receipt"
+            hint={email?.configured ? "Sent automatically through Brevo." : "Email isn't connected yet (Settings › Email)."}
+            checked={v.notifyPaymentEmail}
+            onChange={(x) => f.set("notifyPaymentEmail", x)}
+          />
+        </div>
+      )}
+    </SettingsSection>
+  );
+}
+
+function PaymentDetailsSection() {
   const f = useSettingsForm(PAY_KEYS);
   const v = f.values;
   return (
