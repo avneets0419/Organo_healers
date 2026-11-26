@@ -11,6 +11,7 @@ import {
   type DocumentInput,
   type DocumentLayout,
   type DocumentStatus,
+  stateCodeFromGstin,
   type DocumentType,
   type ProductKind,
   type RenderableDocument,
@@ -26,6 +27,8 @@ export interface DraftItem {
   name: string;
   sku: string | null;
   unit: string | null;
+  /** HSN/SAC printed on the line (from the product). Optional: older saved drafts don't have it. */
+  hsnCode?: string | null;
   kind: ProductKind | null;
   description: string | null;
   attributes: Record<string, string>;
@@ -56,6 +59,8 @@ export interface DraftCustomer {
   email: string;
   companyName: string | null;
   gstin: string | null;
+  /** GST state of an unregistered customer (registered ones carry it in the GSTIN). */
+  stateCode?: string | null;
   billingAddress: string;
   shippingAddress: string;
   status?: string;
@@ -86,6 +91,12 @@ export interface Draft {
   defaultsApplied: boolean;
   dirty: boolean;
   savedAt: string | null;
+  /**
+   * Earlier unpaid invoices of this customer the cashier chose to collect with
+   * this sale (ids only; amounts are always re-read from the server). Not part
+   * of the document: choosing them never marks the draft as changed.
+   */
+  collectPrevious: string[];
 }
 
 const today = () => new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10);
@@ -130,6 +141,7 @@ export function emptyDraft(type: DocumentType = "PROFORMA"): Draft {
     defaultsApplied: false,
     dirty: false,
     savedAt: null,
+    collectPrevious: [],
   };
 }
 
@@ -145,6 +157,7 @@ function itemFromProduct(p: Product, quantity = "1"): DraftItem {
     name: p.name,
     sku: p.sku,
     unit: p.unit,
+    hsnCode: p.hsnCode ?? null,
     kind: p.kind,
     description: null,
     attributes: attrs,
@@ -170,6 +183,7 @@ interface Actions {
   setCustomer: (patch: Partial<DraftCustomer>) => void;
   selectCustomer: (c: CustomerLite) => void;
   clearCustomer: () => void;
+  setCollectPrevious: (ids: string[]) => void;
   addProduct: (p: Product, groupKey?: string) => { merged: boolean };
   addCustomItem: (groupKey?: string) => string;
   updateItem: (itemKey: string, patch: Partial<DraftItem>) => void;
@@ -224,8 +238,12 @@ export const usePos = create<PosState>()(
 
         setCustomer: (patch) => mutate((s) => ({ customer: { ...s.customer, ...patch } })),
 
+        setCollectPrevious: (ids) => set({ collectPrevious: [...new Set(ids)] }),
+
         selectCustomer: (c) =>
           mutate({
+            // Another customer's invoices are never carried over.
+            ...(get().customer.id !== c.id ? { collectPrevious: [] } : {}),
             customer: {
               id: c.id,
               name: c.name,
@@ -233,6 +251,7 @@ export const usePos = create<PosState>()(
               email: c.email ?? "",
               companyName: c.companyName,
               gstin: c.gstin,
+              stateCode: c.stateCode ?? null,
               billingAddress: c.billingAddress ?? "",
               shippingAddress: c.shippingAddress ?? "",
               status: c.status,
@@ -240,7 +259,7 @@ export const usePos = create<PosState>()(
             },
           }),
 
-        clearCustomer: () => mutate({ customer: emptyCustomer() }),
+        clearCustomer: () => mutate({ customer: emptyCustomer(), collectPrevious: [] }),
 
         addProduct: (p, groupKey) => {
           const target = groupKey ?? get().activeGroupKey;
@@ -380,6 +399,7 @@ export const usePos = create<PosState>()(
               name: i.name,
               sku: i.sku,
               unit: i.unit,
+              hsnCode: i.hsnCode ?? null,
               kind: i.kind,
               description: i.description,
               attributes: Object.fromEntries(Object.entries(i.attributes ?? {}).map(([k, v]) => [k, v === null ? "" : String(v)])),
@@ -392,7 +412,9 @@ export const usePos = create<PosState>()(
             })),
           }));
           const safe = groups.length ? groups : [newGroup()];
+          const keep = get().customer.id === d.customer.id ? get().collectPrevious.filter((id) => id !== d.id) : [];
           set({
+            collectPrevious: keep,
             documentId: d.id,
             outletId: d.outlet?.id ?? null,
             number: d.number,
@@ -538,6 +560,7 @@ export function toRenderable(d: Draft, s: Settings | null | undefined): Renderab
           sku: i.sku,
           description: i.description,
           unit: i.unit,
+          hsnCode: i.hsnCode ?? null,
           kind: i.kind,
           attributes: i.attributes,
           quantity: i.quantity || "0",
@@ -558,6 +581,8 @@ export function toRenderable(d: Draft, s: Settings | null | undefined): Renderab
     paymentTerms: d.paymentTerms,
     footer: d.footer,
     layout: d.layout,
+    // Same rule as the server: the customer's state (from their GSTIN or record) decides CGST+SGST or IGST.
+    placeOfSupply: stateCodeFromGstin(d.customer.gstin) ?? d.customer.stateCode ?? null,
   };
 }
 
@@ -581,6 +606,7 @@ export function toDocumentInput(d: Draft, customerId: string): DocumentInput {
           sku: i.sku,
           description: i.description,
           unit: i.unit,
+          hsnCode: i.hsnCode ?? null,
           kind: i.kind,
           attributes: Object.fromEntries(Object.entries(i.attributes).filter(([, v]) => v !== "")),
           quantity: i.quantity || "0",
