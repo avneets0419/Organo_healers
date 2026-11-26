@@ -26,6 +26,7 @@ import { fmtDate } from "@/lib/format";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { MoneyDialog } from "./money-dialog";
+import { ReceiptStatus } from "./receipt-status";
 
 export function PaymentsView() {
   const router = useRouter();
@@ -262,6 +263,14 @@ export function PaymentDetail({ id }: { id: string }) {
             <Button size="sm" disabled={applying.lte(0) || applying.gt(unallocated)} loading={allocate.isPending} onClick={() => allocate.mutate()}>
               Apply {formatINR(applying.toFixed(2))}
             </Button>
+          </div>
+        </section>
+      )}
+      {pay.direction === "RECEIVED" && pay.customer && (
+        <section className="mt-6">
+          <h3 className="text-sm font-semibold">Receipt to the customer</h3>
+          <div className="mt-2 rounded-lg border bg-card px-3 py-3">
+            <ReceiptStatus paymentId={pay.id} />
           </div>
         </section>
       )}
