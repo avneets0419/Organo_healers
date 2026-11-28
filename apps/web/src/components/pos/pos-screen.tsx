@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { Columns2, ExternalLink, FilePlus2, FolderPlus, Link2, PanelRight, PencilRuler, Save, Settings2, ShoppingBasket, SquarePen, Eye } from "lucide-react";
+import { Columns2, ExternalLink, IndianRupee, FilePlus2, FolderPlus, Link2, PanelLeftClose, PanelLeftOpen, PanelRight, PencilRuler, Plus, Save, Settings2, ShoppingBasket, SquarePen, Eye } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -22,6 +22,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
+import { Sheet, SheetDescription, SheetHeader, SheetPanel, SheetPopup, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
@@ -34,6 +35,8 @@ import type { CustomerLite, DocumentDetail } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { CustomerPanel } from "./customer-panel";
 import { CustomizeSheet } from "./customize-sheet";
+import { CollectPaymentDialog, type CurrentInvoice } from "./collect-payment-dialog";
+import { PreviousPendingToggle } from "./previous-pending";
 import { GroupCard } from "./group-card";
 import { ProductCatalog } from "./product-catalog";
 import { calcDraft, itemCount, toRenderable, usePos } from "./pos-store";
@@ -45,18 +48,36 @@ import { useOutlet } from "@/hooks/use-outlet";
 type View = "edit" | "preview" | "split";
 type MobileTab = "catalog" | "cart" | "preview";
 
+/** Below this width the split view moves the catalog into a sheet so editor and preview both stay readable. */
+const DOCK_CATALOG_PX = 1700;
+const DOCK_KEY = "pos.catalogDocked";
+
+function readDockPref(): boolean | null {
+  try {
+    const v = localStorage.getItem(DOCK_KEY);
+    return v === null ? null : v === "1";
+  } catch {
+    return null;
+  }
+}
+
 export function PosScreen() {
   const params = useSearchParams();
   const router = useRouter();
   const { data: settings } = useSettings();
   const searchRef = useRef<HTMLInputElement>(null);
-  const [view, setView] = useState<View>("edit");
+  // Desktop always opens with the editor and the live preview side by side.
+  const [view, setView] = useState<View>("split");
+  const [catalogOpen, setCatalogOpen] = useState(false);
   const [mobileTab, setMobileTab] = useState<MobileTab>("catalog");
   const [customizeOpen, setCustomizeOpen] = useState(false);
+  const [collect, setCollect] = useState<{ current: CurrentInvoice | null } | null>(null);
+  const [opening, setOpening] = useState(false);
   const [confirmNew, setConfirmNew] = useState<DocumentType | null>(null);
 
-  const isWide = useMediaQuery("xl");
   const isDesktop = useMediaQuery("lg");
+  const roomy = useMediaQuery({ min: DOCK_CATALOG_PX });
+  const [dockPref, setDockPref] = useState<boolean | null>(() => (typeof window === "undefined" ? null : readDockPref()));
 
   const draft = usePos(
     useShallow((s) => ({
@@ -71,6 +92,9 @@ export function PosScreen() {
       issueDate: s.issueDate,
       publicToken: s.publicToken,
       outletId: s.outletId,
+      customerId: s.customer.id,
+      customerName: s.customer.name,
+      collectPrevious: s.collectPrevious,
     })),
   );
   const { reset, setType, addGroup, applyDefaults, loadDocument, set } = usePos(
@@ -167,8 +191,28 @@ export function PosScreen() {
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, []);
 
+  // The catalog sits in its own column in Editor and Preview views, and in Split view on wide screens
+  // (or when the person chose to keep it). Otherwise it opens in a sheet from "Add products".
+  const catalogDocked = view !== "split" || (dockPref ?? roomy);
+  const toggleDock = () => {
+    const next = !catalogDocked;
+    setDockPref(next);
+    try {
+      localStorage.setItem(DOCK_KEY, next ? "1" : "0");
+    } catch {
+      // Private mode: the choice just isn't remembered.
+    }
+  };
+
   useHotkeys([
-    { combo: "/", handler: () => (isDesktop ? (searchRef.current?.focus(), searchRef.current?.select()) : setMobileTab("catalog")) },
+    {
+      combo: "/",
+      handler: () => {
+        if (!isDesktop) return setMobileTab("catalog");
+        if (!catalogDocked) setCatalogOpen(true);
+        requestAnimationFrame(() => (searchRef.current?.focus(), searchRef.current?.select()));
+      },
+    },
     { combo: "mod+s", handler: () => !save.isPending && save.mutate() },
   ]);
 
@@ -195,12 +239,45 @@ export function PosScreen() {
   if (!hydrated) return <PosSkeleton />;
 
   const locked = draft.status === "CONVERTED" || draft.status === "CANCELLED";
-  const effectiveView: View = view === "split" && !isWide ? "edit" : view;
+  // An invoice is saved first, so the payment settles exactly what the customer sees.
+  const canCollect = (draft.type === "INVOICE" && count > 0 && draft.status !== "CANCELLED") || (!!draft.customerId && draft.collectPrevious.length > 0);
+
+  async function openCollect() {
+    setOpening(true);
+    let saving = false;
+    try {
+      const s = usePos.getState();
+      let current: CurrentInvoice | null = null;
+      if (s.type === "INVOICE" && itemCount(s.groups) > 0) {
+        saving = true;
+        const id = s.documentId && !s.dirty ? s.documentId : (await save.mutateAsync()).id;
+        saving = false;
+        const doc = await api.get<DocumentDetail>(`/documents/${id}`);
+        current = { id: doc.id, number: doc.number, grandTotal: doc.grandTotal, balanceDue: doc.balanceDue, status: doc.status, outletId: doc.outlet?.id ?? null };
+      }
+      if (!usePos.getState().customer.id) throw new Error("Choose the customer first");
+      setCollect({ current });
+    } catch (e) {
+      // useSaveDocument already reported a failed save.
+      if (!saving) toast.error(e);
+    } finally {
+      setOpening(false);
+    }
+  }
+  const effectiveView: View = view;
 
   const editor = (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="@container min-h-0 flex-1 overflow-y-auto">
         <div className="grid gap-3 p-3 sm:p-4">
+          {isDesktop && !catalogDocked && (
+            <div className="grid gap-3 rounded-xl border bg-sidebar/40 p-3">
+              <CustomerPanel />
+              <Button variant="outline" className="justify-self-start" onClick={() => setCatalogOpen(true)}>
+                <Plus /> Add products <Kbd className="ml-1">/</Kbd>
+              </Button>
+            </div>
+          )}
           {locked && (
             <div className="rounded-lg border border-warning/40 bg-warning/8 px-3 py-2 text-sm">
               This {DOCUMENT_TYPE_LABEL[draft.type].toLowerCase()} is {DOCUMENT_STATUS_LABEL[draft.status].toLowerCase()} and can&apos;t be edited. Start a new one or duplicate it from its page.
@@ -228,18 +305,20 @@ export function PosScreen() {
   );
 
   const preview = (
-    <div className="min-h-0 flex-1 overflow-y-auto bg-muted/50 p-3 sm:p-6">
+    <div className={cn("min-h-0 flex-1 overflow-y-auto bg-muted/50 p-3", effectiveView === "split" ? "sm:p-4" : "sm:p-6")} aria-label="Live preview">
       {settings ? <LivePreview settings={settings} /> : <Skeleton className="mx-auto aspect-[210/297] max-w-[820px]" />}
     </div>
   );
 
   const footer = (
-    <div className="border-t bg-background/95 p-3 backdrop-blur sm:px-4">
-      <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(260px,340px)] sm:items-end">
-        <div className="order-2 flex flex-wrap items-center gap-2 sm:order-1">
+    <div className="@container border-t bg-background/95 p-3 backdrop-blur sm:px-4">
+      {/* Side by side only when the footer itself is wide enough; in the split view the actions sit under the totals. */}
+      <div className="grid gap-3 @2xl:grid-cols-[minmax(0,1fr)_minmax(260px,340px)] @2xl:items-end">
+        <div className="order-2 flex flex-wrap items-center gap-2 @2xl:order-1">
           <Button variant="outline" size="sm" onClick={() => setCustomizeOpen(true)}>
             <Settings2 /> Customise
           </Button>
+          <PreviousPendingToggle />
           {draft.publicToken && (
             <Button variant="ghost" size="sm" className="max-sm:hidden" render={<a href={`/i/${draft.publicToken}`} target="_blank" rel="noreferrer" />}>
               <ExternalLink /> Public page
@@ -251,11 +330,11 @@ export function PosScreen() {
             </Button>
           )}
         </div>
-        <div className="order-1 sm:order-2">
+        <div className="order-1 @2xl:order-2">
           <TotalsPanel calc={calc} savings={savings} />
         </div>
       </div>
-      <div className="mt-3 flex items-center justify-end gap-2">
+      <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
         <span className="mr-auto text-xs text-muted-foreground">
           {draft.dirty ? (count ? "Unsaved changes (kept on this device)" : "") : draft.documentId ? "All changes saved" : ""}
         </span>
@@ -273,6 +352,11 @@ export function PosScreen() {
             </span>
           </TooltipPopup>
         </Tooltip>
+        {canCollect && (
+          <Button variant="outline" loading={opening} onClick={openCollect}>
+            <IndianRupee /> Collect<span className="max-sm:hidden"> payment</span>
+          </Button>
+        )}
         <SendMenu
           disabled={count === 0 || locked}
           ensureSaved={async () => {
@@ -307,20 +391,29 @@ export function PosScreen() {
         Date
         <Input type="date" size="sm" nativeInput value={draft.issueDate} onChange={(e) => e.target.value && set({ issueDate: e.target.value })} className="w-36 tabular" />
       </label>
+      {isDesktop && effectiveView === "split" && (
+        <Tooltip>
+          <TooltipTrigger render={<Button size="icon-sm" variant="ghost" onClick={toggleDock} aria-label={catalogDocked ? "Hide the product column" : "Show the product column"} aria-pressed={catalogDocked} />}>
+            {catalogDocked ? <PanelLeftClose /> : <PanelLeftOpen />}
+          </TooltipTrigger>
+          <TooltipPopup>{catalogDocked ? "Hide products column (more room for the preview)" : "Show products column"}</TooltipPopup>
+        </Tooltip>
+      )}
       {isDesktop && (
         <Tabs value={effectiveView} onValueChange={(v) => setView(v as View)}>
           <TabsList aria-label="View">
-            <TabsTab value="edit" aria-label="Editor">
+            <TabsTab value="edit" aria-label="Editor only">
               <PencilRuler className="size-4" />
+              <span className="hidden 2xl:inline">Editor</span>
             </TabsTab>
-            <TabsTab value="preview" aria-label="Preview">
+            <TabsTab value="split" aria-label="Editor and preview side by side">
+              <Columns2 className="size-4" />
+              <span className="hidden 2xl:inline">Both</span>
+            </TabsTab>
+            <TabsTab value="preview" aria-label="Preview only">
               <Eye className="size-4" />
+              <span className="hidden 2xl:inline">Preview</span>
             </TabsTab>
-            {isWide && (
-              <TabsTab value="split" aria-label="Side by side">
-                <Columns2 className="size-4" />
-              </TabsTab>
-            )}
           </TabsList>
         </Tabs>
       )}
@@ -340,20 +433,28 @@ export function PosScreen() {
   return (
     <div className="flex h-[calc(100dvh-3.5rem)] min-h-0 flex-col">
       {isDesktop ? (
-        <div className="grid min-h-0 flex-1 grid-cols-[minmax(340px,420px)_minmax(0,1fr)]">
-          <aside className="flex min-h-0 flex-col border-r bg-sidebar/40">{leftPanel}</aside>
-          <section className="flex min-h-0 flex-col" aria-label="Invoice editor">
-            {header}
-            {effectiveView === "edit" && editor}
-            {effectiveView === "preview" && preview}
-            {effectiveView === "split" && (
-              <div className="grid min-h-0 flex-1 grid-cols-2">
-                <div className="flex min-h-0 flex-col border-r">{editor}</div>
-                <div className="flex min-h-0 flex-col">{preview}</div>
-              </div>
-            )}
-            {footer}
-          </section>
+        <div className={cn("grid min-h-0 flex-1", catalogDocked ? "grid-cols-[minmax(320px,400px)_minmax(0,1fr)]" : "grid-cols-1")}>
+          {catalogDocked && <aside className="flex min-h-0 flex-col border-r bg-sidebar/40">{leftPanel}</aside>}
+          {effectiveView === "split" ? (
+            // Editor ~45%, preview ~55%: the A4 preview scales to its column and stays readable.
+            <div className="grid min-h-0 grid-cols-[minmax(0,45fr)_minmax(0,55fr)]">
+              <section className="flex min-h-0 flex-col border-r" aria-label="Invoice editor">
+                {header}
+                {editor}
+                {footer}
+              </section>
+              <section className="flex min-h-0 flex-col" aria-label="Invoice preview">
+                {preview}
+              </section>
+            </div>
+          ) : (
+            <section className="flex min-h-0 flex-col" aria-label="Invoice editor">
+              {header}
+              {effectiveView === "edit" && editor}
+              {effectiveView === "preview" && preview}
+              {footer}
+            </section>
+          )}
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col">
@@ -388,7 +489,38 @@ export function PosScreen() {
         </div>
       )}
 
+      {isDesktop && !catalogDocked && (
+        <Sheet open={catalogOpen} onOpenChange={setCatalogOpen}>
+          <SheetPopup side="left" className="w-[min(440px,92vw)]">
+            <SheetHeader>
+              <SheetTitle>Add products</SheetTitle>
+              <SheetDescription>Pick items; they go into the highlighted group. The preview updates as you add.</SheetDescription>
+            </SheetHeader>
+            <SheetPanel className="flex min-h-0 flex-1 flex-col">
+              <ProductCatalog searchRef={searchRef} className="min-h-[60vh] flex-1" />
+            </SheetPanel>
+          </SheetPopup>
+        </Sheet>
+      )}
+
       <CustomizeSheet open={customizeOpen} onOpenChange={setCustomizeOpen} settings={settings} />
+
+      {collect && draft.customerId && (
+        <CollectPaymentDialog
+          open
+          onOpenChange={(o) => {
+            if (o) return;
+            setCollect(null);
+            // The invoice's status and balance changed on the server: show them in the POS.
+            const id = usePos.getState().documentId;
+            if (id) void fresh.refetch();
+          }}
+          current={collect.current}
+          customerId={draft.customerId}
+          customerName={draft.customerName}
+          outletId={draft.outletId}
+        />
+      )}
 
       <AlertDialog open={!!confirmNew} onOpenChange={(o) => !o && setConfirmNew(null)}>
         <AlertDialogPopup>
