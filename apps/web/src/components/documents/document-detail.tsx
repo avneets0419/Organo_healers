@@ -55,7 +55,7 @@ import { useCan } from "@/hooks/use-me";
 import { usePageTitle } from "@/hooks/use-page-title";
 import { useOutlet } from "@/hooks/use-outlet";
 import { useBooksStart } from "@/lib/books";
-import { docPath, pdfUrl, useDocumentActions } from "./use-document-actions";
+import { docPath, pdfUrl, preparePdf, useDocumentActions } from "./use-document-actions";
 
 export function DocumentDetailView({ id }: { id: string }) {
   const qc = useQueryClient();
@@ -164,7 +164,7 @@ export function DocumentDetailView({ id }: { id: string }) {
             </Button>
           )}
           {doc.status !== "CANCELLED" && <SendMenu ensureSaved={async () => doc.id} />}
-          <Menu>
+          <Menu onOpenChange={(open) => open && doc.status !== "CANCELLED" && preparePdf(doc.id)}>
             <MenuTrigger render={<Button size="icon" variant="outline" aria-label="More actions" />}>
               <MoreHorizontal />
             </MenuTrigger>

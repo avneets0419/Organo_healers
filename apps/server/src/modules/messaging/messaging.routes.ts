@@ -58,14 +58,32 @@ messagingRouter.post(
   handler(async (req, res) => ok(res, await confirmWhatsAppSent(param(req, "id"), req.user?.id))),
 );
 
+/**
+ * Starts making the PDF ahead of a click (the web app calls this when the
+ * document's actions menu opens). The download that follows joins this render
+ * or finds it cached. Answers at once.
+ */
+messagingRouter.post(
+  "/:id/pdf/prepare",
+  handler(async (req, res) => {
+    const t = performance.now();
+    const doc = await getDocument(param(req, "id"));
+    const dbMs = Math.round(performance.now() - t);
+    if (doc.status !== "CANCELLED") documentPdf(doc, () => toRenderable(doc), { source: "prefetch", dbMs }).catch((err) => logger.warn({ err, documentId: doc.id }, "PDF prefetch failed"));
+    res.status(202).json({ success: true });
+  }),
+);
+
 messagingRouter.get(
   "/:id/pdf",
   handler(async (req, res) => {
+    const t = performance.now();
     const doc = await getDocument(param(req, "id"));
+    const dbMs = Math.round(performance.now() - t);
     const r = toRenderable(doc);
     let pdf: Buffer;
     try {
-      pdf = await documentPdf(doc, () => r);
+      pdf = await documentPdf(doc, () => r, { source: req.query.download ? "download" : "print", dbMs });
     } catch (err) {
       logger.error({ err, documentId: doc.id }, "PDF generation failed");
       throw new ApiError(500, "Couldn't generate the PDF. Please try again.");

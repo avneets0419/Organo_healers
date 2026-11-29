@@ -58,6 +58,20 @@ export function useDocumentActions() {
   return { convert, duplicate, setStatus, confirmWhatsApp, refresh };
 }
 
+const prepared = new Map<string, number>();
+
+/**
+ * Asks the server to start making this document's PDF (when its actions menu
+ * opens), so Download / Print usually find it ready. At most once a minute per
+ * document; failures are ignored (the click still works, just slower).
+ */
+export function preparePdf(id: string) {
+  const last = prepared.get(id) ?? 0;
+  if (Date.now() - last < 60_000) return;
+  prepared.set(id, Date.now());
+  void api.post(`/documents/${id}/pdf/prepare`).catch(() => prepared.delete(id));
+}
+
 export function pdfUrl(id: string, download = false) {
   return `/api/documents/${id}/pdf${download ? "?download=1" : ""}`;
 }

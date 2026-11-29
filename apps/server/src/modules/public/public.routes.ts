@@ -81,11 +81,13 @@ publicRouter.get(
 publicRouter.get(
   "/documents/:token/pdf",
   handler(async (req, res) => {
+    const t = performance.now();
     const doc = await findByToken(param(req, "token"));
+    const dbMs = Math.round(performance.now() - t);
     const r = toRenderable(doc);
     let pdf: Buffer;
     try {
-      pdf = await documentPdf(doc, () => r);
+      pdf = await documentPdf(doc, () => r, { source: "public", dbMs });
     } catch (err) {
       logger.error({ err }, "Public PDF generation failed");
       throw new ApiError(500, "Couldn't generate the PDF. Please try again.");

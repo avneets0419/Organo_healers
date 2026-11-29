@@ -2,7 +2,7 @@
 
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Check, History } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { D, dec, formatINR } from "@organo/shared";
 import { StatusBadge } from "@/components/documents/status-badge";
@@ -14,7 +14,7 @@ import { api } from "@/lib/api";
 import type { OpenItem, OpenItems } from "@/lib/books";
 import { fmtDate } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import type { DocumentStatus } from "@organo/shared";
+import type { DocumentStatus, PreviousDue } from "@organo/shared";
 import { usePos } from "./pos-store";
 
 /**
@@ -44,27 +44,36 @@ export function usePreviousPending(opts: { fresh?: boolean } = {}) {
 
 /**
  * "Previous pending ₹5,000 | Add to this invoice?" next to Customise. Off by
- * default; turning it on asks which invoices to collect, nothing is added
- * without that choice.
+ * default; turning it on asks which invoices to add, nothing is added without
+ * that choice. Added invoices print on the bill as "previous outstanding" and
+ * are offered when collecting payment.
  */
 export function PreviousPendingToggle() {
-  const { items, total, customerId, settled } = usePreviousPending();
-  const { selected, setSelected } = usePos(useShallow((s) => ({ selected: s.collectPrevious, setSelected: s.setCollectPrevious })));
+  const { items, total, customerId } = usePreviousPending();
+  const { rows, setRows, locked } = usePos(useShallow((s) => ({ rows: s.previousDues, setRows: s.setPreviousDues, locked: s.status === "CONVERTED" || s.status === "CANCELLED" })));
   const [picking, setPicking] = useState(false);
+  const selected = rows.map((r) => r.documentId);
 
-  // An invoice paid off elsewhere (or no longer visible) drops out of the selection.
-  const ids = items.map((i) => i.id).join(",");
-  useEffect(() => {
-    if (!settled) return;
-    const live = new Set(ids ? ids.split(",") : []);
-    const s = usePos.getState().collectPrevious;
-    if (s.some((id) => !live.has(id))) usePos.getState().setCollectPrevious(s.filter((id) => live.has(id)));
-  }, [ids, settled]);
-
-  if (!customerId || items.length === 0) return null;
-  const on = selected.length > 0;
+  // Shown while the customer owes something, or while the bill still lists earlier invoices (to remove them).
+  if (!customerId || (items.length === 0 && rows.length === 0)) return null;
+  const on = rows.length > 0;
   const chosen = items.filter((i) => selected.includes(i.id));
   const chosenTotal = chosen.reduce((s, i) => s.plus(dec(i.balance)), new D(0)).toFixed(2);
+
+  const apply = (ids: string[]) => {
+    // Invoices already on the bill keep the balance they were added with; new ones take today's.
+    const next: PreviousDue[] = [];
+    for (const id of ids) {
+      const had = rows.find((r) => r.documentId === id);
+      const it = items.find((i) => i.id === id);
+      if (had) next.push(it ? { ...had, balanceNow: dec(it.balance).toFixed(2) } : had);
+      else if (it) next.push({ documentId: it.id, number: it.number, date: it.date, balance: dec(it.balance).toFixed(2), balanceNow: dec(it.balance).toFixed(2) });
+    }
+    // Already collected ones stay on the bill (not listed in the picker any more).
+    for (const r of rows) if (!items.some((i) => i.id === r.documentId) && !next.some((n) => n.documentId === r.documentId) && ids.length) next.push(r);
+    setRows(next);
+    setPicking(false);
+  };
 
   return (
     <>
@@ -74,7 +83,7 @@ export function PreviousPendingToggle() {
           on ? "border-primary/50 bg-brand-soft text-primary" : "border-warning/50 bg-warning/8",
         )}
       >
-        <button type="button" className="flex min-w-0 items-center gap-1.5 text-left" onClick={() => setPicking(true)} title="Choose which earlier invoices to collect">
+        <button type="button" disabled={locked || items.length === 0} className="flex min-w-0 items-center gap-1.5 text-left" onClick={() => setPicking(true)} title="Choose which earlier invoices to add to this bill">
           <History className="size-3.5 shrink-0" />
           <span className="whitespace-nowrap">
             Previous pending <span className="font-semibold tabular">{formatINR(total)}</span>
@@ -83,7 +92,7 @@ export function PreviousPendingToggle() {
           <span className={cn("whitespace-nowrap max-sm:hidden", on ? "font-medium" : "text-muted-foreground")}>
             {on ? (
               <span className="inline-flex items-center gap-1">
-                <Check className="size-3.5" /> {chosen.length === items.length ? "Added" : `${chosen.length} of ${items.length} added`} ({formatINR(chosenTotal)})
+                <Check className="size-3.5" /> {chosen.length === 0 ? "On this bill" : chosen.length === items.length ? `Added (${formatINR(chosenTotal)})` : `${chosen.length} of ${items.length} added (${formatINR(chosenTotal)})`}
               </span>
             ) : (
               "Add to this invoice?"
@@ -92,12 +101,13 @@ export function PreviousPendingToggle() {
         </button>
         <Switch
           checked={on}
-          aria-label={on ? "Stop collecting previous pending invoices" : "Collect previous pending invoices with this bill"}
-          onCheckedChange={(v) => (v ? setPicking(true) : setSelected([]))}
+          disabled={locked || (!on && items.length === 0)}
+          aria-label={on ? "Remove previous pending invoices from this bill" : "Add previous pending invoices to this bill"}
+          onCheckedChange={(v) => (v ? setPicking(true) : setRows([]))}
         />
       </div>
       <Dialog open={picking} onOpenChange={setPicking}>
-        <DialogPopup className="max-w-2xl">{picking && <PendingPicker items={items} initial={on ? selected : items.map((i) => i.id)} onDone={(ids) => (setSelected(ids), setPicking(false))} />}</DialogPopup>
+        <DialogPopup className="max-w-2xl">{picking && <PendingPicker items={items} initial={on ? selected : items.map((i) => i.id)} onDone={apply} />}</DialogPopup>
       </Dialog>
     </>
   );
@@ -112,7 +122,7 @@ function PendingPicker({ items, initial, onDone }: { items: OpenItem[]; initial:
     <>
       <DialogHeader>
         <DialogTitle>Previous pending invoices</DialogTitle>
-        <DialogDescription>Tick the invoices the customer is settling now. You enter how much goes to each one when you collect the payment.</DialogDescription>
+        <DialogDescription>Tick the invoices to add to this bill. They print under its total as previous outstanding; you enter how much goes to each one when you collect the payment.</DialogDescription>
       </DialogHeader>
       <DialogPanel>
         <div className="overflow-x-auto rounded-lg border">

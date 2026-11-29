@@ -6,7 +6,7 @@ import { checkBrevoKey } from "./integrations/email/brevo.service";
 import { ensureAccountingSetupOnStart } from "./modules/accounting/chart";
 import { ensureOutletSetup } from "./modules/outlets/outlets.service";
 import { generateRecurringBills } from "./modules/purchases/bills.service";
-import { closeBrowser } from "./integrations/pdf/pdf.service";
+import { closeBrowser, startPdfEngineSoon } from "./integrations/pdf/pdf.service";
 import { flushNotifications, startNotificationSweeper } from "./modules/notifications/payment-notifications";
 
 const app = createApp();
@@ -30,6 +30,8 @@ async function runRecurring() {
 if (env.NODE_ENV !== "test") setInterval(() => void runRecurring(), 6 * 60 * 60 * 1000).unref();
 // Payment receipts: retries with backoff, and attempts a restart interrupted.
 if (env.NODE_ENV !== "test") startNotificationSweeper();
+// Chromium takes 20-30 s to start on a small host: start it shortly after boot, not on the first click.
+if (env.NODE_ENV === "production") startPdfEngineSoon();
 
 async function shutdown(signal: string) {
   logger.info(`${signal} received, shutting down`);

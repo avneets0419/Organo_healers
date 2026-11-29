@@ -33,6 +33,7 @@ export const documentInclude = {
   outlet: { select: { id: true, name: true, code: true, isActive: true } },
   sourceDocument: { select: { id: true, number: true, type: true, status: true } },
   derivedDocuments: { select: { id: true, number: true, type: true, status: true, grandTotal: true } },
+  previousDues: { orderBy: { position: "asc" }, include: { dueDocument: { select: { id: true, number: true, issueDate: true, balanceDue: true } } } },
   allocations: {
     where: { payment: { voidedAt: null } },
     orderBy: { createdAt: "desc" },
@@ -154,6 +155,41 @@ export interface CreateOptions {
   outletId?: string;
 }
 
+/**
+ * Earlier unpaid invoices shown on a bill. `ids` undefined: unchanged. An invoice
+ * already on the bill stays (with its balance as it was) even once paid, so the
+ * bill keeps showing what was collected; a newly added one must still be owed.
+ * Only issued invoices and debit notes of the same customer qualify.
+ */
+async function writePreviousDues(tx: Tx, bill: { id: string; type: DocumentType; customerId: string }, ids: string[] | undefined) {
+  if (ids === undefined) return;
+  const wanted = [...new Set(ids)].filter((id) => id !== bill.id);
+  if (bill.type !== "INVOICE" && bill.type !== "PROFORMA") {
+    if (wanted.length) throw ApiError.badRequest("Previous outstanding can only be shown on an invoice or proforma");
+    return;
+  }
+  const existing = await tx.documentPreviousDue.findMany({ where: { billId: bill.id } });
+  const kept = new Map(existing.map((e) => [e.dueDocumentId, e]));
+  await tx.documentPreviousDue.deleteMany({ where: { billId: bill.id, dueDocumentId: { notIn: wanted } } });
+  const docs = wanted.length ? await tx.document.findMany({ where: { id: { in: wanted } } }) : [];
+  const byId = new Map(docs.map((d) => [d.id, d]));
+  let position = 0;
+  for (const id of wanted) {
+    const d = byId.get(id);
+    if (!d || d.customerId !== bill.customerId) throw ApiError.badRequest("A previous invoice doesn't belong to this customer");
+    const prior = kept.get(id);
+    if (prior) {
+      await tx.documentPreviousDue.update({ where: { id: prior.id }, data: { position } });
+    } else {
+      const issued = d.status !== "CANCELLED" && (d.status !== "DRAFT" || !!d.finalizedAt);
+      if ((d.type !== "INVOICE" && d.type !== "DEBIT_NOTE") || !issued) throw ApiError.badRequest(`${d.number} isn't an issued invoice`);
+      if (d.balanceDue.lte(0)) continue; // paid off meanwhile: nothing to show
+      await tx.documentPreviousDue.create({ data: { billId: bill.id, dueDocumentId: id, balanceAtBill: d.balanceDue, position } });
+    }
+    position++;
+  }
+}
+
 export async function createDocument(data: DocumentData, opts: CreateOptions = {}) {
   return prisma.$transaction(
     async (tx) => {
@@ -213,6 +249,7 @@ export async function createDocument(data: DocumentData, opts: CreateOptions = {
         },
       });
       await writeGroups(tx, doc.id, data, calc);
+      await writePreviousDues(tx, { id: doc.id, type: data.type, customerId: customer.id }, data.previousDueIds);
 
       await logActivity(tx, {
         type: activityTypeFor(data.type, "CREATED"),
@@ -286,6 +323,8 @@ export async function updateDocument(id: string, data: DocumentData, userId?: st
         },
       });
       await writeGroups(tx, id, data, calc);
+      // A bill moved to another customer can't keep the first customer's invoices.
+      await writePreviousDues(tx, { id, type: existing.type, customerId: customer.id }, customer.id !== existing.customerId ? (data.previousDueIds ?? []) : data.previousDueIds);
       await syncDocumentStock(tx, id, userId);
       await refreshPaymentStatus(tx, id, userId);
 
@@ -465,7 +504,8 @@ export async function convertProforma(id: string, userId?: string | null) {
     throw ApiError.conflict(`A ${DOCUMENT_STATUS_LABEL[proforma.status].toLowerCase()} proforma can't be converted. Change its status first.`);
   }
 
-  const input = toInput(proforma, "INVOICE");
+  // The invoice keeps the proforma's previous outstanding (those still owed).
+  const input = { ...toInput(proforma, "INVOICE"), previousDueIds: proforma.previousDues.map((p) => p.dueDocumentId) };
   input.issueDate = new Date();
   input.status = "DRAFT";
   input.title = proforma.title;
@@ -578,6 +618,13 @@ export function toRenderable(doc: FullDocument): RenderableDocument {
     sourceNumber: doc.sourceDocument?.number ?? null,
     // Recorded when the invoice is saved; the customer's state as a fallback for older rows.
     placeOfSupply: doc.placeOfSupply ?? doc.customer.stateCode ?? null,
+    previousDues: doc.previousDues.map((p) => ({
+      documentId: p.dueDocument.id,
+      number: p.dueDocument.number,
+      date: p.dueDocument.issueDate.toISOString(),
+      balance: p.balanceAtBill.toString(),
+      balanceNow: p.dueDocument.balanceDue.toString(),
+    })),
   };
 }
 

@@ -75,6 +75,21 @@ export interface RenderableTotals {
   balanceDue: string;
 }
 
+/**
+ * An earlier unpaid invoice shown on this bill ("previous outstanding"). Display
+ * only: it never changes this invoice's own totals or GST.
+ */
+export interface PreviousDue {
+  documentId: string;
+  number: string;
+  /** Issue date, ISO. */
+  date: string;
+  /** Owed on it when it was added to this bill. */
+  balance: string;
+  /** Owed on it now (lower once collected). */
+  balanceNow: string;
+}
+
 /** Everything the invoice renderer needs. Same shape for preview, public page and PDF. */
 export interface RenderableDocument {
   type: DocumentType;
@@ -96,6 +111,8 @@ export interface RenderableDocument {
   sourceNumber?: string | null; // proforma this invoice was converted from
   /** GST state code of the place of supply; with the business GSTIN it decides CGST+SGST or IGST. */
   placeOfSupply?: string | null;
+  /** Earlier unpaid invoices the customer was billed for alongside this one. */
+  previousDues?: PreviousDue[] | null;
 }
 
 export function joinAddress(parts: Array<string | null | undefined>): string | null {

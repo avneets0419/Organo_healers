@@ -117,6 +117,8 @@ export interface DocumentDetail {
   groups: DocumentGroup[];
   sourceDocument: { id: string; number: string; type: DocumentType; status: DocumentStatus } | null;
   derivedDocuments: Array<{ id: string; number: string; type: DocumentType; status: DocumentStatus; grandTotal: string }>;
+  /** Earlier unpaid invoices shown on this bill. */
+  previousDues?: Array<{ id: string; dueDocumentId: string; balanceAtBill: string; position: number; dueDocument: { id: string; number: string; issueDate: string; balanceDue: string } }>;
   payments: DocumentPayment[];
   creditedTotal: string;
   finalizedAt: string | null;

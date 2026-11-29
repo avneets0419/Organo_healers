@@ -39,7 +39,7 @@ import { CollectPaymentDialog, type CurrentInvoice } from "./collect-payment-dia
 import { PreviousPendingToggle } from "./previous-pending";
 import { GroupCard } from "./group-card";
 import { ProductCatalog } from "./product-catalog";
-import { calcDraft, itemCount, toRenderable, usePos } from "./pos-store";
+import { calcDraft, itemCount, previousDuesOf, toRenderable, usePos } from "./pos-store";
 import { TotalsPanel } from "./totals-panel";
 import { setNeedsOutletChoice, useSaveDocument } from "./use-save-document";
 import { OutletField, useNeedsOutletChoice } from "@/components/common/outlet-field";
@@ -94,7 +94,7 @@ export function PosScreen() {
       outletId: s.outletId,
       customerId: s.customer.id,
       customerName: s.customer.name,
-      collectPrevious: s.collectPrevious,
+      previousDues: s.previousDues,
     })),
   );
   const { reset, setType, addGroup, applyDefaults, loadDocument, set } = usePos(
@@ -127,7 +127,9 @@ export function PosScreen() {
   });
   useEffect(() => {
     const s = usePos.getState();
-    if (fresh.data && s.documentId === fresh.data.id && !s.dirty && (fresh.data.status !== s.status || fresh.data.updatedAt !== s.savedAt)) loadDocument(fresh.data);
+    // Also when an earlier invoice on this bill was paid (its balance lives on that invoice, not this one).
+    const duesMoved = fresh.data && JSON.stringify(previousDuesOf(fresh.data)) !== JSON.stringify(s.previousDues);
+    if (fresh.data && s.documentId === fresh.data.id && !s.dirty && (fresh.data.status !== s.status || fresh.data.updatedAt !== s.savedAt || duesMoved)) loadDocument(fresh.data);
     if (fresh.error && s.documentId === savedId && !s.dirty) reset(s.type); // deleted or no longer accessible
   }, [fresh.data, fresh.error, savedId, loadDocument, reset]);
 
@@ -240,7 +242,7 @@ export function PosScreen() {
 
   const locked = draft.status === "CONVERTED" || draft.status === "CANCELLED";
   // An invoice is saved first, so the payment settles exactly what the customer sees.
-  const canCollect = (draft.type === "INVOICE" && count > 0 && draft.status !== "CANCELLED") || (!!draft.customerId && draft.collectPrevious.length > 0);
+  const canCollect = (draft.type === "INVOICE" && count > 0 && draft.status !== "CANCELLED") || (!!draft.customerId && draft.previousDues.some((p) => dec(p.balanceNow).gt(0)));
 
   async function openCollect() {
     setOpening(true);
@@ -312,8 +314,8 @@ export function PosScreen() {
 
   const footer = (
     <div className="@container border-t bg-background/95 p-3 backdrop-blur sm:px-4">
-      {/* Side by side only when the footer itself is wide enough; in the split view the actions sit under the totals. */}
-      <div className="grid gap-3 @2xl:grid-cols-[minmax(0,1fr)_minmax(260px,340px)] @2xl:items-end">
+      {/* Actions beside the totals when there is room (the full-width bar on desktop); stacked on phones. */}
+      <div className="grid gap-3 @2xl:grid-cols-[minmax(0,1fr)_minmax(300px,420px)] @2xl:items-end">
         <div className="order-2 flex flex-wrap items-center gap-2 @2xl:order-1">
           <Button variant="outline" size="sm" onClick={() => setCustomizeOpen(true)}>
             <Settings2 /> Customise
@@ -437,15 +439,18 @@ export function PosScreen() {
           {catalogDocked && <aside className="flex min-h-0 flex-col border-r bg-sidebar/40">{leftPanel}</aside>}
           {effectiveView === "split" ? (
             // Editor ~45%, preview ~55%: the A4 preview scales to its column and stays readable.
-            <div className="grid min-h-0 grid-cols-[minmax(0,45fr)_minmax(0,55fr)]">
-              <section className="flex min-h-0 flex-col border-r" aria-label="Invoice editor">
-                {header}
-                {editor}
-                {footer}
-              </section>
-              <section className="flex min-h-0 flex-col" aria-label="Invoice preview">
-                {preview}
-              </section>
+            // Totals and actions run the full width underneath, as roomy as in the editor-only view.
+            <div className="grid min-h-0 grid-rows-[minmax(0,1fr)_auto]">
+              <div className="grid min-h-0 grid-cols-[minmax(0,45fr)_minmax(0,55fr)]">
+                <section className="flex min-h-0 flex-col border-r" aria-label="Invoice editor">
+                  {header}
+                  {editor}
+                </section>
+                <section className="flex min-h-0 flex-col" aria-label="Invoice preview">
+                  {preview}
+                </section>
+              </div>
+              {footer}
             </div>
           ) : (
             <section className="flex min-h-0 flex-col" aria-label="Invoice editor">

@@ -8,7 +8,7 @@ import { prisma } from "../../lib/prisma";
 import { serialize } from "../../lib/serialize";
 import { activeEntryForSource } from "../accounting/engine";
 import { requirePermission } from "../../middleware/auth";
-import { outletParamGuard, requestScope, resolveWriteOutlet, scopeWhere } from "../../lib/outlets";
+import { assertVisible, outletParamGuard, requestScope, resolveWriteOutlet, scopeWhere } from "../../lib/outlets";
 import {
   convertProforma,
   createDocument,
@@ -126,16 +126,25 @@ documentsRouter.post(
   requirePermission("documents:write"),
   handler(async (req, res) => {
     const data = parse(documentInput, req.body);
+    await assertPreviousVisible(req, data.previousDueIds);
     const outlet = await resolveWriteOutlet(req, data.outletId);
     created(res, await presentDocument(await createDocument(data, { userId: req.user?.id, outletId: outlet.id })));
   }),
 );
+
+/** Previous invoices shown on a bill must be ones this user can see (other outlets read as "not found"). */
+async function assertPreviousVisible(req: Parameters<typeof assertVisible>[0], ids: string[] | undefined) {
+  if (!ids?.length) return;
+  const docs = await prisma.document.findMany({ where: { id: { in: ids } }, select: { id: true, outletId: true } });
+  for (const id of ids) assertVisible(req, docs.find((d) => d.id === id)?.outletId ?? "", "Invoice");
+}
 
 documentsRouter.put(
   "/:id",
   requirePermission("documents:write"),
   handler(async (req, res) => {
     const data = parse(documentInput, req.body);
+    await assertPreviousVisible(req, data.previousDueIds);
     ok(res, await presentDocument(await updateDocument(param(req, "id"), data, req.user?.id)));
   }),
 );

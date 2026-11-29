@@ -23,7 +23,7 @@ import { fmtDate } from "@/lib/format";
 import type { DocumentRow } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { StatusBadge } from "./status-badge";
-import { docPath, pdfUrl, useDocumentActions } from "./use-document-actions";
+import { docPath, pdfUrl, preparePdf, useDocumentActions } from "./use-document-actions";
 
 type Sort = "newest" | "oldest" | "amount" | "due";
 
@@ -187,7 +187,7 @@ export function DocumentList({ type }: { type: DocumentType }) {
                     <TableCell className="text-right font-medium tabular">{formatINR(d.grandTotal)}</TableCell>
                     {isInvoice && <TableCell className="hidden text-right text-muted-foreground tabular sm:table-cell">{formatINR(d.balanceDue)}</TableCell>}
                     <TableCell onClick={(e) => e.stopPropagation()}>
-                      <Menu>
+                      <Menu onOpenChange={(open) => open && d.status !== "CANCELLED" && preparePdf(d.id)}>
                         <MenuTrigger render={<Button size="icon-sm" variant="ghost" aria-label={`Actions for ${d.number}`} />}>
                           <MoreHorizontal />
                         </MenuTrigger>

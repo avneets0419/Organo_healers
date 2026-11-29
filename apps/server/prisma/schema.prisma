@@ -351,24 +351,28 @@ model Document {
   validUntil DateTime?
   currency   String    @default("INR")
 
-  subtotal          Decimal       @default(0) @db.Decimal(14, 2)
-  itemDiscountTotal Decimal       @default(0) @db.Decimal(14, 2)
+  subtotal          Decimal               @default(0) @db.Decimal(14, 2)
+  itemDiscountTotal Decimal               @default(0) @db.Decimal(14, 2)
   discountType      DiscountType?
-  discountValue     Decimal?      @db.Decimal(14, 2)
-  discountTotal     Decimal       @default(0) @db.Decimal(14, 2)
-  taxableTotal      Decimal       @default(0) @db.Decimal(14, 2)
-  taxTotal          Decimal       @default(0) @db.Decimal(14, 2)
-  roundOff          Decimal       @default(0) @db.Decimal(14, 2)
-  grandTotal        Decimal       @default(0) @db.Decimal(14, 2)
-  amountPaid        Decimal       @default(0) @db.Decimal(14, 2)
-  balanceDue        Decimal       @default(0) @db.Decimal(14, 2)
+  discountValue     Decimal?              @db.Decimal(14, 2)
+  discountTotal     Decimal               @default(0) @db.Decimal(14, 2)
+  taxableTotal      Decimal               @default(0) @db.Decimal(14, 2)
+  taxTotal          Decimal               @default(0) @db.Decimal(14, 2)
+  roundOff          Decimal               @default(0) @db.Decimal(14, 2)
+  grandTotal        Decimal               @default(0) @db.Decimal(14, 2)
+  amountPaid        Decimal               @default(0) @db.Decimal(14, 2)
+  balanceDue        Decimal               @default(0) @db.Decimal(14, 2)
   // GST split, set when the invoice is posted to the books (intra-state CGST+SGST, inter-state IGST).
   placeOfSupply     String?
-  cgstTotal         Decimal       @default(0) @db.Decimal(14, 2)
-  sgstTotal         Decimal       @default(0) @db.Decimal(14, 2)
-  igstTotal         Decimal       @default(0) @db.Decimal(14, 2)
-  creditedTotal     Decimal       @default(0) @db.Decimal(14, 2) // posted credit notes against this invoice
+  cgstTotal         Decimal               @default(0) @db.Decimal(14, 2)
+  sgstTotal         Decimal               @default(0) @db.Decimal(14, 2)
+  igstTotal         Decimal               @default(0) @db.Decimal(14, 2)
+  creditedTotal     Decimal               @default(0) @db.Decimal(14, 2) // posted credit notes against this invoice
   finalizedAt       DateTime? // explicitly finalised: posts to the books without sending
+  /// Earlier unpaid invoices shown on this bill ("previous outstanding"); display only.
+  previousDues      DocumentPreviousDue[] @relation("BillPreviousDues")
+  /// Bills this invoice was shown on as a previous outstanding.
+  shownAsPreviousOn DocumentPreviousDue[] @relation("PreviousDueInvoice")
 
   notes        String?
   terms        String?
@@ -1192,6 +1196,23 @@ model PurchaseBillItem {
 
   @@index([billId, position])
   @@index([productId])
+}
+
+/// An earlier unpaid invoice printed on a later bill of the same customer. It never
+/// changes either invoice's totals; collection happens through payment allocations.
+model DocumentPreviousDue {
+  id            String   @id @default(cuid())
+  billId        String
+  bill          Document @relation("BillPreviousDues", fields: [billId], references: [id], onDelete: Cascade)
+  dueDocumentId String
+  dueDocument   Document @relation("PreviousDueInvoice", fields: [dueDocumentId], references: [id], onDelete: Cascade)
+  /// Owed on the earlier invoice when it was added to the bill.
+  balanceAtBill Decimal  @db.Decimal(14, 2)
+  position      Int      @default(0)
+  createdAt     DateTime @default(now())
+
+  @@unique([billId, dueDocumentId])
+  @@index([dueDocumentId])
 }
 
 model PaymentAllocation {

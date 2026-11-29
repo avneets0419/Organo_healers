@@ -13,6 +13,7 @@ import {
   type DocumentStatus,
   stateCodeFromGstin,
   type DocumentType,
+  type PreviousDue,
   type ProductKind,
   type RenderableDocument,
 } from "@organo/shared";
@@ -92,11 +93,11 @@ export interface Draft {
   dirty: boolean;
   savedAt: string | null;
   /**
-   * Earlier unpaid invoices of this customer the cashier chose to collect with
-   * this sale (ids only; amounts are always re-read from the server). Not part
-   * of the document: choosing them never marks the draft as changed.
+   * Earlier unpaid invoices of this customer added to this bill: printed on it
+   * as "previous outstanding" and offered when collecting payment. Saved with
+   * the document; amounts are re-checked on the server.
    */
-  collectPrevious: string[];
+  previousDues: PreviousDue[];
 }
 
 const today = () => new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10);
@@ -141,7 +142,7 @@ export function emptyDraft(type: DocumentType = "PROFORMA"): Draft {
     defaultsApplied: false,
     dirty: false,
     savedAt: null,
-    collectPrevious: [],
+    previousDues: [],
   };
 }
 
@@ -183,7 +184,7 @@ interface Actions {
   setCustomer: (patch: Partial<DraftCustomer>) => void;
   selectCustomer: (c: CustomerLite) => void;
   clearCustomer: () => void;
-  setCollectPrevious: (ids: string[]) => void;
+  setPreviousDues: (rows: PreviousDue[]) => void;
   addProduct: (p: Product, groupKey?: string) => { merged: boolean };
   addCustomItem: (groupKey?: string) => string;
   updateItem: (itemKey: string, patch: Partial<DraftItem>) => void;
@@ -238,12 +239,12 @@ export const usePos = create<PosState>()(
 
         setCustomer: (patch) => mutate((s) => ({ customer: { ...s.customer, ...patch } })),
 
-        setCollectPrevious: (ids) => set({ collectPrevious: [...new Set(ids)] }),
+        setPreviousDues: (rows) => mutate({ previousDues: rows.filter((r, i) => rows.findIndex((x) => x.documentId === r.documentId) === i) }),
 
         selectCustomer: (c) =>
           mutate({
             // Another customer's invoices are never carried over.
-            ...(get().customer.id !== c.id ? { collectPrevious: [] } : {}),
+            ...(get().customer.id !== c.id ? { previousDues: [] } : {}),
             customer: {
               id: c.id,
               name: c.name,
@@ -259,7 +260,7 @@ export const usePos = create<PosState>()(
             },
           }),
 
-        clearCustomer: () => mutate({ customer: emptyCustomer(), collectPrevious: [] }),
+        clearCustomer: () => mutate({ customer: emptyCustomer(), previousDues: [] }),
 
         addProduct: (p, groupKey) => {
           const target = groupKey ?? get().activeGroupKey;
@@ -412,9 +413,8 @@ export const usePos = create<PosState>()(
             })),
           }));
           const safe = groups.length ? groups : [newGroup()];
-          const keep = get().customer.id === d.customer.id ? get().collectPrevious.filter((id) => id !== d.id) : [];
           set({
-            collectPrevious: keep,
+            previousDues: previousDuesOf(d),
             documentId: d.id,
             outletId: d.outlet?.id ?? null,
             number: d.number,
@@ -465,6 +465,8 @@ export const usePos = create<PosState>()(
               status: d.customer.status,
               original: { name: d.customer.name, phone: d.customer.phone ? formatPhone(d.customer.phone) : "", email: d.customer.email ?? "" },
             },
+            // The server's list: an invoice paid off before it was saved isn't added.
+            previousDues: previousDuesOf(d),
             dirty: false,
             savedAt: d.updatedAt,
           })),
@@ -512,6 +514,17 @@ function addDays(iso: string, days: number) {
 }
 
 /** Same shape the server returns, built locally so the preview updates on every keystroke. */
+/** Previous outstanding as saved on a document. */
+export function previousDuesOf(d: DocumentDetail): PreviousDue[] {
+  return (d.previousDues ?? []).map((p) => ({
+    documentId: p.dueDocument.id,
+    number: p.dueDocument.number,
+    date: p.dueDocument.issueDate,
+    balance: dec(p.balanceAtBill).toFixed(2),
+    balanceNow: dec(p.dueDocument.balanceDue).toFixed(2),
+  }));
+}
+
 export function toRenderable(d: Draft, s: Settings | null | undefined): RenderableDocument {
   const calc = calcDraft(d, s);
   return {
@@ -583,6 +596,7 @@ export function toRenderable(d: Draft, s: Settings | null | undefined): Renderab
     layout: d.layout,
     // Same rule as the server: the customer's state (from their GSTIN or record) decides CGST+SGST or IGST.
     placeOfSupply: stateCodeFromGstin(d.customer.gstin) ?? d.customer.stateCode ?? null,
+    previousDues: d.previousDues,
   };
 }
 
@@ -595,6 +609,7 @@ export function toDocumentInput(d: Draft, customerId: string): DocumentInput {
     ...(d.documentId ? {} : { outletId: d.outletId }),
     title: clean(d.title),
     issueDate: new Date(`${d.issueDate}T12:00:00+05:30`),
+    previousDueIds: (d.previousDues ?? []).map((p) => p.documentId),
     groups: d.groups
       .filter((g) => g.items.length || g.name.trim())
       .map((g) => ({

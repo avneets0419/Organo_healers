@@ -127,6 +127,16 @@ export function DocumentRenderer({ doc, upiQrSvg, resolveUrl = (u) => u, withSty
   const showShip = S.showShippingAddress && !!c.shippingAddress;
   const savings = S.showMrpSavings ? mrpSavings(doc) : new D(0);
   const hasPayments = dec(t.amountPaid).gt(0);
+  // Earlier unpaid invoices billed alongside this one: shown after this invoice's own total, never part of it.
+  const prevRows = doc.type === "INVOICE" || doc.type === "PROFORMA" ? (doc.previousDues ?? []) : [];
+  const prev = prevRows.length
+    ? (() => {
+        const total = prevRows.reduce((a, p) => a.plus(dec(p.balance)), dec(0));
+        const now = prevRows.reduce((a, p) => a.plus(D.min(dec(p.balanceNow), dec(p.balance))), dec(0));
+        const current = isInvoice ? dec(hasPayments ? t.balanceDue : t.grandTotal) : dec(t.grandTotal);
+        return { rows: prevRows, total: total.toFixed(2), received: total.minus(now), allDue: current.plus(now) };
+      })()
+    : null;
   const notes = S.showNotes ? lines(doc.notes) : [];
   const terms = [...(S.showPaymentTerms ? lines(doc.paymentTerms) : []), ...(S.showTerms ? lines(doc.terms) : [])];
   const bank = S.showBankDetails && (b.accountNumber || b.ifsc);
@@ -308,6 +318,37 @@ export function DocumentRenderer({ doc, upiQrSvg, resolveUrl = (u) => u, withSty
                 <tr className="ohd-t-balance">
                   <td>Balance due</td>
                   <td className="ohd-num">{formatINR(t.balanceDue)}</td>
+                </tr>
+              </>
+            )}
+            {prev && (
+              <>
+                <tr className="ohd-t-head">
+                  <td colSpan={2}>Previous outstanding</td>
+                </tr>
+                {prev.rows.map((p) => (
+                  <tr key={p.documentId} className="ohd-t-muted">
+                    <td>
+                      {p.number} <span className="ohd-t-date">{formatDisplayDate(p.date)}</span>
+                    </td>
+                    <td className="ohd-num">{formatINR(p.balance)}</td>
+                  </tr>
+                ))}
+                {prev.rows.length > 1 && (
+                  <tr className="ohd-t-sub">
+                    <td>Previous outstanding total</td>
+                    <td className="ohd-num">{formatINR(prev.total)}</td>
+                  </tr>
+                )}
+                {prev.received.gt(0) && (
+                  <tr className="ohd-t-muted">
+                    <td>Received against previous</td>
+                    <td className="ohd-num">-{formatINR(prev.received.toFixed(2))}</td>
+                  </tr>
+                )}
+                <tr className="ohd-t-grand ohd-t-alldue">
+                  <td>Total due incl. previous</td>
+                  <td className="ohd-num">{formatINR(prev.allDue.toFixed(2))}</td>
                 </tr>
               </>
             )}

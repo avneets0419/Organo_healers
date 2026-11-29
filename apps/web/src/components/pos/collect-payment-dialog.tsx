@@ -60,8 +60,8 @@ function CollectForm({ current, customerId, customerName, outletId, onOpenChange
   const [idempotencyKey] = useState(() => crypto.randomUUID());
   // Balances are re-read every time the dialog opens; the server checks them again on save.
   const pending = usePreviousPending({ fresh: true });
-  const selected = usePos((s) => s.collectPrevious);
-  const setSelected = usePos((s) => s.setCollectPrevious);
+  const onBill = usePos((s) => s.previousDues);
+  const [selected] = useState(() => onBill.map((r) => r.documentId));
 
   const [includePrevious, setIncludePrevious] = useState(selected.length > 0);
   const [currentAmount, setCurrentAmount] = useState(current && dec(current.balanceDue).gt(0) ? dec(current.balanceDue).toString() : "");
@@ -123,9 +123,6 @@ function CollectForm({ current, customerId, customerName, outletId, onOpenChange
     onSuccess: (payment) => {
       for (const k of [["documents"], ["document"], ["customers"], ["customer"], ["dashboard"], ["activities"], ["banking"], ["accounting"], ["payments"], ["reports"]]) qc.invalidateQueries({ queryKey: k });
       toast.success(`${formatINR(total.toFixed(2))} recorded`, paying.length > 1 ? `Split across ${paying.length} invoices` : paying[0]?.number);
-      // The earlier invoices are settled (or partly): the POS stops offering them for this sale.
-      const paidPrev = new Set(paying.filter((l) => !l.isCurrent).map((l) => l.documentId));
-      setSelected(usePos.getState().collectPrevious.filter((id) => !paidPrev.has(id)));
       setDone({ payment, lines: paying.map((l) => ({ number: l.number, isCurrent: l.isCurrent, before: l.outstanding, amount: amt(l.amount).toFixed(2) })) });
     },
     onError: (e) => {

@@ -5,6 +5,8 @@ import { prisma } from "../src/lib/prisma";
 import type { EmailMessage } from "../src/integrations/email/email.service";
 import type { WhatsAppTemplateMessage } from "../src/integrations/whatsapp/whatsapp.service";
 import { defaultAccountFor } from "../src/modules/accounting/posting";
+import { renderDocumentHtml } from "../src/integrations/pdf/pdf.service";
+import { getDocument, toRenderable } from "../src/modules/documents/documents.service";
 import { flushNotifications, resetNotificationChannels, setNotificationChannels } from "../src/modules/notifications/payment-notifications";
 import { app, login } from "./helpers";
 
@@ -267,6 +269,67 @@ describe("previous outstanding with the current bill", () => {
     expect(r.status).toBe(201);
     expect((await status(a.id)).status).toBe("PAID");
     expect(sentWa).toHaveLength(1);
+  });
+});
+
+describe("previous outstanding printed on the bill", () => {
+  const bill = (customerId: string, rate: string, previousDueIds: string[], type: "INVOICE" | "PROFORMA" = "INVOICE") =>
+    owner.post("/api/documents").send({
+      type,
+      customerId,
+      issueDate: "2026-12-10",
+      status: "DRAFT",
+      previousDueIds,
+      groups: [{ name: "", items: [{ productId, name: "Pending test plant", quantity: "1", rate, taxRate: "0" }] }],
+    });
+  const html = async (id: string) => renderDocumentHtml(toRenderable(await getDocument(id)));
+
+  it("lists the earlier invoices under the total, without changing the invoice's own total", async () => {
+    const c = await customer("Printed Dues", "9876522013");
+    const a = await doc(c, "5000");
+    await owner.post(`/api/payments/documents/${a.id}`).send({ amount: "2000", method: "CASH", paidAt: "2026-12-08T12:00:00+05:30", notifyCustomer: false });
+    const b = await doc(c, "4000");
+    const r = await bill(c, "10000", [a.id, b.id]);
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    expect(r.body.data.grandTotal).toBe("10000");
+    expect(r.body.data.previousDues.map((p: { dueDocumentId: string; balanceAtBill: string }) => [p.dueDocumentId, p.balanceAtBill])).toEqual([
+      [a.id, "3000"],
+      [b.id, "4000"],
+    ]);
+    const before = await html(r.body.data.id);
+    expect(before).toContain("Previous outstanding");
+    expect(before).toContain(a.number);
+    expect(before).toContain("₹17,000"); // 10,000 + 3,000 + 4,000
+    expect(before).not.toContain("Received against previous");
+
+    // Collected together: the bill now shows what came in and what's left.
+    const pay = await collect(c, "15000", [
+      { documentId: r.body.data.id, amount: "10000" },
+      { documentId: a.id, amount: "3000" },
+      { documentId: b.id, amount: "2000" },
+    ], { notifyCustomer: false });
+    expect(pay.status, JSON.stringify(pay.body)).toBe(201);
+    const after = await html(r.body.data.id);
+    expect(after).toContain("Received against previous");
+    expect(after).toContain("₹5,000");
+    expect(after).toMatch(/Total due incl\. previous<\/td><td[^>]*>₹2,000/);
+    // Saving the bill again keeps the collected invoices on it.
+    const again = await owner.put(`/api/documents/${r.body.data.id}`).send({ type: "INVOICE", customerId: c, issueDate: "2026-12-10", previousDueIds: [a.id, b.id], groups: [{ name: "", items: [{ productId, name: "Pending test plant", quantity: "1", rate: "10000", taxRate: "0" }] }] });
+    expect(again.status, JSON.stringify(again.body)).toBe(200);
+    expect(again.body.data.previousDues).toHaveLength(2);
+  });
+
+  it("refuses another customer's invoice; a proforma carries its previous dues to the invoice", async () => {
+    const c = await customer("Proforma Dues", "9876522014");
+    const other = await customer("Someone Else", "9876522015");
+    const theirs = await doc(other, "1000");
+    expect((await bill(c, "500", [theirs.id])).status).toBe(400);
+    const old = await doc(c, "1200");
+    const pf = await bill(c, "800", [old.id], "PROFORMA");
+    expect(pf.status, JSON.stringify(pf.body)).toBe(201);
+    const inv = await owner.post(`/api/documents/${pf.body.data.id}/convert`).send({});
+    expect(inv.status, JSON.stringify(inv.body)).toBeLessThan(300);
+    expect(inv.body.data.previousDues.map((p: { dueDocumentId: string }) => p.dueDocumentId)).toEqual([old.id]);
   });
 });
 

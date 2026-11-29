@@ -41,7 +41,7 @@ export async function composeForDocument(id: string, userName?: string) {
   // Opening the send dialog starts the PDF in the background (Chromium start-up
   // is the slow part on small hosts), so Send only waits for the email provider.
   if (emailService.configured && doc.status !== "CANCELLED") {
-    documentPdf(doc, () => r).catch((err) => logger.warn({ err, documentId: id }, "PDF prefetch failed"));
+    documentPdf(doc, () => r, { source: "prefetch" }).catch((err) => logger.warn({ err, documentId: id }, "PDF prefetch failed"));
   }
   const render = (ts: typeof emailT) => ts.map((t) => ({ key: t.key, name: t.name, isDefault: t.isDefault, ...renderPair(t, vars) }));
   return {
@@ -80,7 +80,8 @@ export async function sendDocumentEmail(
   let pdf: { name: string; base64: string } | null = null;
   if (input.attachPdf) {
     try {
-      pdf = { name: pdfFilename(r), base64: (await documentPdf(doc, () => r)).toString("base64") };
+      // Same service and cache as Download: a PDF made for the dialog's prefetch is reused, never made twice.
+      pdf = { name: pdfFilename(r), base64: (await documentPdf(doc, () => r, { source: "email" })).toString("base64") };
     } catch (err) {
       logger.error({ err, documentId: id }, "PDF generation failed for email");
       throw new ApiError(500, "Couldn't generate the PDF attachment. Try again, or send without the PDF.");

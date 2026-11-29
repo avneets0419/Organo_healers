@@ -275,6 +275,8 @@ export const documentInput = z
     layout: layoutSchema.optional(),
     customerOverrides: customerSnapshotOverrides.optional(),
     status: z.enum(["DRAFT", "SENT"]).optional(),
+    /** Earlier unpaid invoices of this customer to show on the bill. Omitted on update: unchanged. */
+    previousDueIds: z.array(z.string().min(1)).max(50).optional(),
   })
   .refine((d) => d.groups.some((g) => g.items.length > 0), {
     message: "Add at least one item",
