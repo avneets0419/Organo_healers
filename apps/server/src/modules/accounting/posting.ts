@@ -318,3 +318,95 @@ export async function setOpeningBalance(tx: Tx, kind: OpeningKind, id: string, s
   L.add(await systemAccountId("OPENING_BALANCE"), amount.neg());
   await reconcile(tx, source, { voucherType: "OPENING", date: openingDate, outletId, narration: kind === "stock" ? "Opening stock" : "Opening balance", lines: L.build() }, "Opening balance changed", userId);
 }
+
+// ─── Labour ──────────────────────────────────────────────────────────────────
+//
+// Approved payroll:      Dr Wages: Regular Labour (outlet)  Cr Wages Payable
+// Completed job:         Dr Contract Labour (outlet)        Cr Wages Payable
+// Wage payment:          Dr Wages Payable                   Cr cash/bank
+// Advance:               Dr Advances to Labour              Cr cash/bank
+// Advance recovered:     Dr Wages Payable                   Cr Advances to Labour
+// Each is one entry per source record, reversed when cancelled or voided.
+
+export async function syncPayrollPosting(tx: Tx, payrollId: string, userId?: string | null) {
+  const p = await tx.labourPayroll.findUnique({ where: { id: payrollId }, include: { worker: { select: { name: true, code: true } } } });
+  if (!p) return;
+  const date = fromDbDate(p.periodTo);
+  const source = { sourceType: "labourPayroll", sourceId: p.id };
+  const total = money(dec(p.total.toString()));
+  if (p.status !== "APPROVED" || total.isZero() || !inBooks(date, await booksFrom(tx))) {
+    await reconcile(tx, source, null, p.status === "CANCELLED" ? `Payroll ${p.number} cancelled` : `Payroll ${p.number} not in the books`, userId);
+    return;
+  }
+  const L = new Lines();
+  L.add(await systemAccountId("LABOUR_WAGES"), total);
+  L.add(await systemAccountId("WAGES_PAYABLE"), total.neg());
+  await reconcile(
+    tx,
+    source,
+    { voucherType: "JOURNAL", date, outletId: p.outletId, narration: `Wages ${p.number} · ${p.worker.code} ${p.worker.name}, ${fromDbDate(p.periodFrom)} to ${date}`, reference: p.number, lines: L.build() },
+    "Payroll changed",
+    userId,
+  );
+}
+
+export async function syncLabourJobPosting(tx: Tx, jobId: string, userId?: string | null) {
+  const j = await tx.labourJob.findUnique({ where: { id: jobId }, include: { workers: { select: { amount: true } } } });
+  if (!j) return;
+  const date = fromDbDate(j.date);
+  const source = { sourceType: "labourJob", sourceId: j.id };
+  const total = money(j.workers.reduce((s, w) => s.plus(dec(w.amount.toString())), new D(0)));
+  if (j.status !== "COMPLETED" || total.isZero() || !inBooks(date, await booksFrom(tx))) {
+    await reconcile(tx, source, null, j.status === "CANCELLED" ? `Job ${j.number} cancelled` : `Job ${j.number} not in the books`, userId);
+    return;
+  }
+  const L = new Lines();
+  L.add(await systemAccountId("LABOUR_CONTRACT"), total);
+  L.add(await systemAccountId("WAGES_PAYABLE"), total.neg());
+  await reconcile(tx, source, { voucherType: "JOURNAL", date, outletId: j.outletId, narration: `Labour job ${j.number} · ${j.title}`, reference: j.number, lines: L.build() }, "Job changed", userId);
+}
+
+export async function syncLabourPaymentPosting(tx: Tx, paymentId: string, userId?: string | null) {
+  const p = await tx.labourPayment.findUnique({ where: { id: paymentId }, include: { worker: { select: { name: true, code: true } } } });
+  if (!p) return;
+  const date = fromDbDate(p.paidAt);
+  const source = { sourceType: "labourPayment", sourceId: p.id };
+  if (p.voidedAt || !inBooks(date, await booksFrom(tx))) {
+    await reconcile(tx, source, null, p.voidedAt ? `Labour payment ${p.number} voided` : "Labour payment not in the books", userId);
+    return;
+  }
+  const amount = money(dec(p.amount.toString()));
+  const L = new Lines();
+  L.add(await systemAccountId(p.kind === "ADVANCE" ? "LABOUR_ADVANCE" : "WAGES_PAYABLE"), amount);
+  L.add(p.accountId, amount.neg());
+  await reconcile(
+    tx,
+    source,
+    { voucherType: "PAYMENT", date, outletId: p.outletId, narration: `${p.kind === "ADVANCE" ? "Advance to" : "Wages paid to"} ${p.worker.code} ${p.worker.name}`, reference: p.reference ?? p.number, lines: L.build() },
+    "Labour payment changed",
+    userId,
+  );
+}
+
+/** An advance recovered from wages (an allocation on an advance payment), dated when recovered. */
+export async function syncAdvanceRecoveryPosting(tx: Tx, allocationId: string, userId?: string | null) {
+  const a = await tx.labourPaymentAllocation.findUnique({ where: { id: allocationId }, include: { payment: { include: { worker: { select: { name: true, code: true } } } } } });
+  if (!a) return;
+  const source = { sourceType: "labourAdvanceRecovery", sourceId: a.id };
+  const date = istDate(a.createdAt);
+  if (a.payment.kind !== "ADVANCE" || a.payment.voidedAt || !inBooks(date, await booksFrom(tx))) {
+    await reconcile(tx, source, null, "Advance recovery undone", userId);
+    return;
+  }
+  const amount = money(dec(a.amount.toString()));
+  const L = new Lines();
+  L.add(await systemAccountId("WAGES_PAYABLE"), amount);
+  L.add(await systemAccountId("LABOUR_ADVANCE"), amount.neg());
+  await reconcile(
+    tx,
+    source,
+    { voucherType: "JOURNAL", date, outletId: a.payment.outletId, narration: `Advance ${a.payment.number} recovered from wages · ${a.payment.worker.code} ${a.payment.worker.name}`, reference: a.payment.number, lines: L.build() },
+    "Advance recovery changed",
+    userId,
+  );
+}

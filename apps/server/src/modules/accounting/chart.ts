@@ -79,6 +79,12 @@ export const SYSTEM_ACCOUNTS: AccountDef[] = [
   { code: "5000", name: "Purchases", group: "purchase_accounts", kind: "PURCHASES", systemKey: "PURCHASES" },
   { code: "5050", name: "Purchase Returns", group: "purchase_accounts", kind: "PURCHASES", systemKey: "PURCHASE_RETURNS" },
   { code: "6900", name: "Round Off", group: "indirect_expenses", kind: "ROUND_OFF", systemKey: "ROUND_OFF" },
+  // Labour: wages earned are expensed when payroll is approved or a job is completed,
+  // owed through Wages Payable until paid; advances are an asset until recovered.
+  { code: "5130", name: "Wages: Regular Labour", group: "direct_expenses", systemKey: "LABOUR_WAGES", description: "Approved payroll of regular workers, by outlet." },
+  { code: "5140", name: "Contract Labour", group: "direct_expenses", systemKey: "LABOUR_CONTRACT", description: "Occasional labour on completed jobs, by outlet." },
+  { code: "2210", name: "Wages Payable", group: "provisions", systemKey: "WAGES_PAYABLE", description: "Wages earned by workers and not yet paid." },
+  { code: "1160", name: "Advances to Labour", group: "advances_given", systemKey: "LABOUR_ADVANCE", description: "Advances paid to workers, until recovered from their wages." },
 ];
 
 /** Useful starting accounts, created only when the book is empty. */
@@ -121,8 +127,10 @@ const ACCOUNTANT_PERMISSIONS = [
   "inventory:read",
   "payments:write",
   "reports:read",
+  "labour:read",
+  "labour:pay",
 ];
-const VIEWER_PERMISSIONS = ["accounting:read", "vendors:read", "purchases:read", "banking:read", "documents:read", "customers:read", "inventory:read", "reports:read"];
+const VIEWER_PERMISSIONS = ["accounting:read", "vendors:read", "purchases:read", "banking:read", "documents:read", "customers:read", "inventory:read", "reports:read", "labour:read"];
 
 /** The books start on 2 Dec 2026; opening balances are dated 1 Dec 2026 (owner's decision). */
 export const DEFAULT_BOOKS_FROM = "2026-12-02";
@@ -178,7 +186,7 @@ export async function ensureAccountingSetup(): Promise<void> {
       { key: "accountant", name: "Accountant", permissions: ACCOUNTANT_PERMISSIONS },
       { key: "viewer", name: "Viewer", permissions: VIEWER_PERMISSIONS },
       // Existing roles gain what the new modules need for their jobs.
-      { key: "manager", name: "Manager", permissions: ["accounting:read", "vendors:read", "vendors:write", "purchases:read", "purchases:write", "purchases:approve", "banking:read", "ocr:upload", "transfers:write"] },
+      { key: "manager", name: "Manager", permissions: ["accounting:read", "vendors:read", "vendors:write", "purchases:read", "purchases:write", "purchases:approve", "banking:read", "ocr:upload", "transfers:write", "labour:read", "labour:write"] },
       { key: "inventory", name: "Inventory", permissions: ["vendors:read", "purchases:read", "purchases:write", "ocr:upload", "transfers:write"] },
       // Runs the business day to day across outlets: everything but the books' settings.
       {
@@ -188,7 +196,7 @@ export async function ensureAccountingSetup(): Promise<void> {
           "documents:read", "documents:write", "documents:send", "customers:read", "customers:write", "inventory:read", "inventory:write",
           "payments:write", "reports:read", "settings:write", "users:manage", "accounting:read", "vendors:read", "vendors:write",
           "purchases:read", "purchases:write", "purchases:approve", "banking:read", "banking:write", "ocr:upload",
-          "outlets:manage", "transfers:write", "transfers:approve",
+          "outlets:manage", "transfers:write", "transfers:approve", "labour:read", "labour:write", "labour:pay",
         ],
       },
     ]) {

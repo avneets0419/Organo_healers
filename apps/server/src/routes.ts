@@ -23,6 +23,7 @@ import { templatesRouter } from "./modules/templates/templates.routes";
 import { usersRouter } from "./modules/users/users.routes";
 import { organizationsRouter, outletsRouter } from "./modules/outlets/outlets.routes";
 import { transfersRouter } from "./modules/transfers/transfers.routes";
+import { labourRouter } from "./modules/labour/labour.routes";
 
 export const routes = {
   auth: authRouter,
@@ -52,5 +53,6 @@ export const routes = {
     ["/outlets", outletsRouter],
     ["/organizations", organizationsRouter],
     ["/stock-transfers", transfersRouter],
+    ["/labour", labourRouter],
   ] as Array<[string, Router]>,
 };

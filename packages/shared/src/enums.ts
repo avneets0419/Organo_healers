@@ -306,5 +306,8 @@ export const PERMISSIONS = [
   "outlets:manage",
   "transfers:write",
   "transfers:approve",
+  "labour:read",
+  "labour:write",
+  "labour:pay",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];

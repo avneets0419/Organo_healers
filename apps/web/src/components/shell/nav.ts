@@ -1,5 +1,11 @@
 import {
   ArrowLeftRight,
+  CalendarCheck,
+  ClipboardList,
+  HardHat,
+  HandCoins,
+  NotebookTabs,
+  UserRoundCog,
   BarChart3,
   BookOpen,
   BookText,
@@ -68,6 +74,18 @@ export const NAV: NavSection[] = [
     items: [
       { href: "/payments", label: "Payments & receipts", icon: ArrowLeftRight, permission: "payments:write" },
       { href: "/banking", label: "Bank & cash", icon: Landmark, permission: "banking:read" },
+    ],
+  },
+  {
+    label: "Labour Management",
+    items: [
+      { href: "/labour", label: "Labour overview", icon: HardHat, permission: "labour:read" },
+      { href: "/labour/workers", label: "Workers", icon: UserRoundCog, permission: "labour:read" },
+      { href: "/labour/attendance", label: "Daily attendance", icon: CalendarCheck, permission: "labour:read" },
+      { href: "/labour/jobs", label: "Occasional jobs", icon: ClipboardList, permission: "labour:read" },
+      { href: "/labour/payroll", label: "Wage register", icon: NotebookTabs, permission: "labour:read" },
+      { href: "/labour/payments", label: "Labour payments", icon: HandCoins, permission: "labour:read" },
+      { href: "/labour/reports", label: "Labour reports", icon: FileBarChart, permission: "labour:read" },
     ],
   },
   {
